@@ -170,7 +170,7 @@ window.__ModuleLoader__.load({
             row('子代理', '结束时', Switch({ small: true, on: ch.subagent !== false, disabled: !model.enabled, onChange: function () { patch({ channels: { subagent: ch.subagent === false } }) }, label: '子代理通知' }), !model.enabled),
             row('本轮运行失败', '总是高优先级', Switch({ small: true, on: ch.turnError !== false, disabled: !model.enabled, onChange: function () { patch({ channels: { turnError: ch.turnError === false } }) }, label: '失败通知' }), !model.enabled),
             row('手机审批', '审批请求推到手机，回复 y/n 直接决定', Switch({ small: true, on: ch.approval !== false, disabled: !model.enabled, onChange: function () { patch({ channels: { approval: ch.approval === false } }) }, label: '手机审批' }), !model.enabled),
-            row('回复完成', '整轮超过 3 分钟才推', Switch({ small: true, on: ch.turnDone === true, disabled: !model.enabled, onChange: function () { patch({ channels: { turnDone: ch.turnDone !== true } }) }, label: '回复完成通知' }), !model.enabled),
+            row('回复完成', '整轮超过 3 分钟才推，附主要结论句', Switch({ small: true, on: ch.turnDone === true, disabled: !model.enabled, onChange: function () { patch({ channels: { turnDone: ch.turnDone !== true } }) }, label: '回复完成通知' }), !model.enabled),
             row('空闲才推送', '刚互动过就静音环境类', Switch({ small: true, on: idle.enabled !== false, disabled: !model.enabled, onChange: function () { patch({ idle: { enabled: idle.enabled === false } }) }, label: '空闲判定' }), !model.enabled),
             row('在场时间窗', null,
               h('button', {

@@ -184,6 +184,40 @@ function collectedText(handle) {
   return { out, err, best: out || err };
 }
 
+/** 从 assistant/message 会话事件中抽取纯文本（拼接全部 text 块）。 */
+function extractReplyText(data) {
+  try {
+    const blocks = data && data.message && data.message.content;
+    if (!Array.isArray(blocks)) return '';
+    let text = '';
+    for (const b of blocks) {
+      if (b && b.type === 'text' && typeof b.text === 'string') text += (text ? '\n' : '') + b.text;
+    }
+    return text;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 主要结论句：从回复尾部向前找第一条「像正文」的行——跳过表格、代码块、
+ * 标题与引用，剥掉列表符和加粗记号；找不到就返回空串（推送退回原话术）。
+ */
+function conclusionLine(text, maxChars) {
+  // 先整体剥掉成对代码围栏，避免围栏内的代码行被误当结论。
+  const cleaned = String(text || '').replace(/```[\s\S]*?```/g, '\n');
+  const lines = cleaned.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let line = lines[i].trim();
+    if (line.length < 8 || line.length > 160) continue;
+    if (/^(```|\||#|>)/.test(line)) continue;
+    line = line.replace(/^[-*]\s+/, '').replace(/\*\*/g, '');
+    if (line.length < 6) continue;
+    return clip(line, maxChars);
+  }
+  return '';
+}
+
 function responseJson(res, status, value) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -570,6 +604,17 @@ export function apply(ctx, config) {
     lastUserInputAt = Date.now();
   });
 
+  // ── 记录每个会话最近一条助手回复（供"回复完成"推送附结论句）──────────────
+  const lastReplyBySession = new Map();
+  ctx.on('session/event', (subject, event) => {
+    try {
+      if (!event || event.type !== 'assistant/message') return;
+      const sid = String(subject?.header?.id || subject?.id || '?');
+      if (lastReplyBySession.size > 64) lastReplyBySession.clear(); // 简单防膨胀
+      lastReplyBySession.set(sid, extractReplyText(event.data));
+    } catch {}
+  });
+
   // ── 长对话回复完成（turnDone 通道）───────────────────────────────────────
   ctx.on('agent/status', (payload) => {
     try {
@@ -583,12 +628,16 @@ export function apply(ctx, config) {
       const startedAt = runningSince.get(agent);
       if (startedAt === undefined) return;
       runningSince.delete(agent);
+      const sid = String(agent?.session?.header?.id || agent?.id || '?');
+      const lastReply = lastReplyBySession.get(sid) || '';
+      lastReplyBySession.delete(sid);
       const duration = Date.now() - startedAt;
       if (duration < TURN_DONE_MIN_MS) return; // 短对话不值得推
       const minutes = Math.round(duration / 60000);
+      const conclusion = conclusionLine(lastReply, 80);
       notify(
         '💬 回复完成 (' + minutes + ' 分钟长对话)',
-        '这轮跑了 ' + minutes + ' 分钟，回来看看吧。',
+        '这轮跑了 ' + minutes + ' 分钟。' + (conclusion ? '\n结论：' + conclusion : '回来看看吧。'),
         true,
         'turnDone',
       );

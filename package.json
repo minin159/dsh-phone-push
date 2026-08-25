@@ -1,6 +1,6 @@
 {
   "name": "phone-push",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "private": true,
   "type": "module",
   "description": "ntfy 手机推送提醒：任务/子代理/失败/长对话推送手机，设置页开关 + 聊天开关 + 手机审批 y/n",
