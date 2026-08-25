@@ -87,7 +87,7 @@ const NODE_SCRIPT =
 // 审批卡片专用发布器：POST JSON 才装得下 action 按钮定义（GET 的 URL 预算不够）。
 // argv[1]=服务器根地址 argv[2]=完整 JSON 正文（topic/title/message/actions…）。
 const APPROVAL_PUSH_SCRIPT =
-  "const [srv,enc]=process.argv.slice(1);const body=decodeURIComponent(enc||'');" +
+  "const [srv,enc]=process.argv.slice(1);const body=Buffer.from(enc||'','base64url').toString('utf8');" +
   "fetch(srv,{method:'POST',headers:{'Content-Type':'application/json'},body}).then(async r=>{const t=await r.text();" +
   "console.log('HTTP '+r.status+' '+String(t).slice(0,180));" +
   "if(!r.ok)process.exit(1)" +
@@ -422,7 +422,7 @@ export function apply(ctx, config) {
     let handle;
     try {
       handle = subprocess.spawn({
-        argv: [nodePath, '-e', APPROVAL_PUSH_SCRIPT, base, encodeURIComponent(JSON.stringify(payload))],
+        argv: [nodePath, '-e', APPROVAL_PUSH_SCRIPT, base, btoa(JSON.stringify(payload)).split('+').join('-').split('/').join('_')],
         stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
         graceMs: 20000,
       });
