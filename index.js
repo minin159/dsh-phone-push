@@ -397,6 +397,14 @@ export function apply(ctx, config) {
   // ── 审批卡片：POST JSON 发布，附一键 ✅允许 / ❌拒绝 按钮 ───────────────────
   // 按钮点击 = ntfy 向本频道发布一条 y / n 消息；轮询器按普通回复识别，
   // 与手打输入殊途同归。卡片发送失败时返回 false，调用方立即回落电脑端。
+  // 载荷经 base64url 穿管：dsh 的 Windows spawn 引号层会吞引号/百分号，
+  // 纯 [A-Za-z0-9-_] 是唯一稳态。btoa 只认拉丁字符，中文/emoji 先转 UTF-8 字节。
+  function b64urlUtf8(text) {
+    const bytes = new TextEncoder().encode(text);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).split('+').join('-').split('/').join('_');
+  }
   async function pushApprovalCard(title, message) {
     const subprocess = ctx.get('subprocess');
     if (subprocess === undefined || typeof subprocess.spawn !== 'function') return false;
@@ -422,7 +430,7 @@ export function apply(ctx, config) {
     let handle;
     try {
       handle = subprocess.spawn({
-        argv: [nodePath, '-e', APPROVAL_PUSH_SCRIPT, base, btoa(JSON.stringify(payload)).split('+').join('-').split('/').join('_')],
+        argv: [nodePath, '-e', APPROVAL_PUSH_SCRIPT, base, b64urlUtf8(JSON.stringify(payload))],
         stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
         graceMs: 20000,
       });
