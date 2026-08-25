@@ -87,7 +87,7 @@ const NODE_SCRIPT =
 // 审批卡片专用发布器：POST JSON 才装得下 action 按钮定义（GET 的 URL 预算不够）。
 // argv[1]=服务器根地址 argv[2]=完整 JSON 正文（topic/title/message/actions…）。
 const APPROVAL_PUSH_SCRIPT =
-  "const [srv,enc]=process.argv.slice(1);const body=Buffer.from(enc||'','base64url').toString('utf8');" +
+  "const [srv,enc]=process.argv.slice(1);const body=Buffer.from(enc||'','base64url').toString('utf8');console.log('DBG enc='+enc.length+' dec='+body.length+' head='+String(body).slice(0,48));" +
   "fetch(srv,{method:'POST',headers:{'Content-Type':'application/json'},body}).then(async r=>{const t=await r.text();" +
   "console.log('HTTP '+r.status+' '+String(t).slice(0,180));" +
   "if(!r.ok)process.exit(1)" +
@@ -406,15 +406,6 @@ export function apply(ctx, config) {
     return btoa(bin).split('+').join('-').split('/').join('_');
   }
   async function pushApprovalCard(title, message) {
-    const subprocess = ctx.get('subprocess');
-    if (subprocess === undefined || typeof subprocess.spawn !== 'function') return false;
-    let nodePath;
-    try {
-      nodePath = await subprocess.resolveExecutable('node');
-    } catch (error) {
-      console.error('[phone-push] cannot resolve node for approval card:', msgOf(error));
-      return false;
-    }
     const base = server.replace(/\/+$/, '');
     const payload = {
       topic,
@@ -427,6 +418,29 @@ export function apply(ctx, config) {
         { action: 'http', label: '❌ 拒绝', url: base + '/' + encodeURIComponent(topic) + '/publish?message=n', clear: true },
       ],
     };
+    const bodyStr = JSON.stringify(payload);
+    // 直连优先：宿主进程原生 fetch，零子进程 → 零引号层 → 零损耗
+    if (typeof fetch === 'function') {
+      try {
+        const r = await fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: bodyStr });
+        const t = await r.text();
+        console.log('[phone-push] approval card direct', r.status, clip(t, 120));
+        if (r.ok) return true;
+        console.error('[phone-push] direct publish rejected; falling back to subprocess');
+      } catch (error) {
+        console.error('[phone-push] direct fetch failed:', msgOf(error), '; falling back to subprocess');
+      }
+    }
+    // 回落：子进程 base64url 穿管（历史路径）
+    const subprocess = ctx.get('subprocess');
+    if (subprocess === undefined || typeof subprocess.spawn !== 'function') return false;
+    let nodePath;
+    try {
+      nodePath = await subprocess.resolveExecutable('node');
+    } catch (error) {
+      console.error('[phone-push] cannot resolve node for approval card:', msgOf(error));
+      return false;
+    }
     let handle;
     try {
       handle = subprocess.spawn({
