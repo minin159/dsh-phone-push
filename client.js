@@ -6,6 +6,7 @@
  *  - 总开关（停用一切推送）
  *  - 五个通知通道独立开关：后台任务 / 子代理 / 本轮失败 / 手机审批 / 回复完成
  *  - 审批等待窗循环按钮（30秒/90秒/3分/5分）
+ *  - 失败推送「继续任务」按钮 + 继续等待窗循环按钮（5分/10分/30分/1小时）
  *  - 空闲判定开关 + 在场时间窗循环按钮（1/2/5 分钟三档）
  *  - 「发送测试消息」一键自检全链路
  * lazy-CJS 包协议（window.__ModuleLoader__.load），零依赖零构建。
@@ -33,6 +34,7 @@ window.__ModuleLoader__.load({
         channels: json.channels || {},
         idle: json.idle || {},
         wait: typeof json.approvalWaitSec === 'number' ? json.approvalWaitSec : 90,
+        contWait: typeof json.continueWaitSec === 'number' ? json.continueWaitSec : 600,
       }
     }
 
@@ -51,6 +53,15 @@ window.__ModuleLoader__.load({
     function waitLabel(sec) {
       var b = waitBucket(sec)
       return b < 60 ? b + ' 秒' : Math.round(b / 60) + ' 分钟'
+    }
+    // 失败「继续」等待窗：5分/10分/30分/1小时 四档
+    function contBucket(sec) {
+      var n = Number(sec) || 600
+      return n <= 300 ? 300 : (n <= 600 ? 600 : (n <= 1800 ? 1800 : 3600))
+    }
+    function contLabel(sec) {
+      var b = contBucket(sec)
+      return b >= 3600 ? (b / 3600) + ' 小时' : Math.round(b / 60) + ' 分钟'
     }
 
     function Switch(props) {
@@ -221,6 +232,17 @@ window.__ModuleLoader__.load({
                   patch({ approvalWaitSec: order[(order.indexOf(cur) + 1) % order.length] })
                 },
               }, waitLabel(model.wait)),
+              !model.enabled),
+            row('继续等待', '失败推送上「继续任务」按钮的有效期',
+              h('button', {
+                style: cyclerStyle(model.enabled),
+                onClick: function () {
+                  if (!model.enabled) return
+                  var order = [300, 600, 1800, 3600]
+                  var cur = contBucket(model.contWait)
+                  patch({ continueWaitSec: order[(order.indexOf(cur) + 1) % order.length] })
+                },
+              }, contLabel(model.contWait)),
               !model.enabled),
             row('回复完成', '整轮超过 3 分钟才推，附主要结论句', Switch({ small: true, on: ch.turnDone === true, disabled: !model.enabled, onChange: function () { patch({ channels: { turnDone: ch.turnDone !== true } }) }, label: '回复完成通知' }), !model.enabled),
             row('空闲才推送', '刚互动过就静音环境类', Switch({ small: true, on: idle.enabled !== false, disabled: !model.enabled, onChange: function () { patch({ idle: { enabled: idle.enabled === false } }) }, label: '空闲判定' }), !model.enabled),

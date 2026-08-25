@@ -48,6 +48,21 @@ async function loadZ() {
   }
 }
 
+// @deepseek-ai/dsh-llm 的 createUserMessage：构造 agent.steer() 所需的 UserMessage。
+let llmCache;
+async function loadLlm() {
+  if (llmCache) return llmCache;
+  try {
+    const req = createRequire(process.argv[1] || import.meta.url);
+    const resolved = req.resolve('@deepseek-ai/dsh-llm');
+    llmCache = await import(pathToFileURL(resolved).href);
+    return llmCache;
+  } catch (error) {
+    console.error('[phone-push] cannot load dsh-llm:', msgOf(error));
+    return null;
+  }
+}
+
 /** 五个通知通道的唯一清单；HTTP 补丁白名单以此为准。 */
 const CHANNEL_KEYS = ['job', 'subagent', 'turnError', 'turnDone', 'approval'];
 
@@ -62,6 +77,7 @@ function buildSchema(z) {
       approval: z.boolean().default(true),
     }),
     approvalWaitSec: z.number().default(90), // 手机审批等待窗口；超时回落电脑端
+    continueWaitSec: z.number().default(600), // 失败推送后允许点「继续」的窗口
     idle: z.object({
       enabled: z.boolean().default(true),
       seconds: z.number().default(120), // 此 schemastery 版本没有 .integer()
@@ -74,6 +90,7 @@ const FALLBACK_STATE = {
   // 与 buildSchema 的默认值保持一致：仅 turnDone 出厂关闭。
   channels: Object.fromEntries(CHANNEL_KEYS.map((k) => [k, k !== 'turnDone'])),
   approvalWaitSec: 90,
+  continueWaitSec: 600,
   idle: { enabled: true, seconds: 120 },
 };
 
@@ -124,6 +141,36 @@ const APPROVAL_POLL_SCRIPT =
   "console.log('DECISION '+decision);" +
   // 统一出口：Windows 管道异步缓冲下，循环内 process.exit 会把未刷新的
   // DECISION 行连同进程一起蒸发；等 800ms 刷净再退。
+  "await new Promise(r=>setTimeout(r,800));" +
+  "process.exit(0)" +
+  "})().catch(function(){process.exit(1)})";
+
+// 失败「继续」轮询器：结构与审批轮询器一致，只认 c/继续/continue 开头的回复；
+// 卡片上的「▶️ 继续任务」按钮发布的正是 'c' 消息。
+const CONTINUE_POLL_SCRIPT =
+  "const [u,after,wait]=process.argv.slice(1);" +
+  "const GO=/^(c|continue|继续)/i;" +
+  "const deadline=Date.now()+(Number(wait)||600000);" +
+  "let decision='';" +
+  "(async()=>{" +
+  "while(!decision && Date.now()<deadline){" +
+  " try{const r=await fetch(u+'?poll=1&since='+after,{signal:AbortSignal.timeout(8000)});const t=await r.text();" +
+  "  for(const line of t.split('\\n')){" +
+  "   if(!line.trim())continue;" +
+  "   try{const j=JSON.parse(line);" +
+  "    if(j.event!=='message')continue;" +
+  "    if(j.time<Number(after))continue;" +
+  "    const isCard=typeof j.title==='string'&&(j.title.indexOf('\\u{1F510}')===0||j.title.indexOf('\\u274C')===0||j.title.indexOf('\\u25B6\\uFE0F')===0);" +
+  "    const m=String(j.message||'').trim();" +
+  "    if(!m||isCard)continue;" +
+  "    if(GO.test(m)){decision='continue';break}" +
+  "   }catch{}" +
+  "  }" +
+  " }catch(e){}" +
+  " if(!decision) await new Promise(r=>setTimeout(r,4000));" +
+  "}" +
+  "if(!decision) decision='timeout';" +
+  "console.log('DECISION '+decision);" +
   "await new Promise(r=>setTimeout(r,800));" +
   "process.exit(0)" +
   "})().catch(function(){process.exit(1)})";
@@ -339,6 +386,7 @@ export function apply(ctx, config) {
       channels: { ...(s.channels || {}) },
       idle: { ...(s.idle || {}) },
       approvalWaitSec: Number.isSafeInteger(s.approvalWaitSec) ? s.approvalWaitSec : 90,
+      continueWaitSec: Number.isSafeInteger(s.continueWaitSec) ? s.continueWaitSec : 600,
     };
   }
 
@@ -404,15 +452,15 @@ export function apply(ctx, config) {
     for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
     return btoa(bin).split('+').join('-').split('/').join('_');
   }
-  async function pushApprovalCard(title, message) {
+  async function pushApprovalCard(title, message, opts = {}) {
     const base = server.replace(/\/+$/, '');
     const payload = {
       topic,
       title,
       message,
       priority: 4, // high；此 ntfy 的 root JSON API 只认数字优先级，字符串会 400
-      tags: ['bell'],
-      actions: [
+      tags: opts.tags || ['bell'],
+      actions: opts.actions || [
         { action: 'http', label: '✅ 允许', url: base + '/' + encodeURIComponent(topic) + '/publish?message=y', clear: true },
         { action: 'http', label: '❌ 拒绝', url: base + '/' + encodeURIComponent(topic) + '/publish?message=n', clear: true },
       ],
@@ -542,6 +590,9 @@ export function apply(ctx, config) {
           if (Number.isSafeInteger(parsed.approvalWaitSec) && parsed.approvalWaitSec >= 15 && parsed.approvalWaitSec <= 600) {
             patch.approvalWaitSec = parsed.approvalWaitSec;
           }
+          if (Number.isSafeInteger(parsed.continueWaitSec) && parsed.continueWaitSec >= 60 && parsed.continueWaitSec <= 3600) {
+            patch.continueWaitSec = parsed.continueWaitSec;
+          }
           if (parsed.idle && typeof parsed.idle === 'object' && !Array.isArray(parsed.idle)) {
             const g = {};
             if (typeof parsed.idle.enabled === 'boolean') g.enabled = parsed.idle.enabled;
@@ -613,24 +664,83 @@ export function apply(ctx, config) {
   // 30 秒去抖是「跨会话共享配额」：错误风暴时每 30 秒至多推一条，
   // 无论来自哪个会话——宁可少推，不轰炸。
   let lastTurnErrorPushAt = 0;
-  ctx.on('agent/error', (payload) => {
+  // 失败后装填的「继续」遥控器：{ sessionId, expireAt, steer(text) }；单槽，新失败覆盖旧失败。
+  let continueArmed = null;
+  ctx.on('agent/error', async (payload) => {
     try {
       const now = Date.now();
       if (now - lastTurnErrorPushAt < 30000) return;
       lastTurnErrorPushAt = now;
+      const st0 = st();
+      if (!st0.enabled || (st0.channels && st0.channels.turnError === false)) return;
+      const agent = payload.agent;
       let sessionId = '?';
-      try { sessionId = String(payload.agent?.session?.header?.id || payload.agent?.id || '?'); } catch {}
+      try { sessionId = String(agent?.session?.header?.id || agent?.id || '?'); } catch {}
       const turn = payload.turn !== undefined ? String(payload.turn) : '?';
       const step = payload.step !== undefined ? String(payload.step) : '?';
       const err = clip(msgOf(payload.error), 260);
-      notify(
+      const canSteer = !!(agent && typeof agent.steer === 'function');
+      const waitSec = Number.isSafeInteger(st0.continueWaitSec) && st0.continueWaitSec >= 60
+        ? Math.min(st0.continueWaitSec, 3600)
+        : 600;
+      const base = server.replace(/\/+$/, '');
+      const actions = canSteer
+        ? [{ action: 'http', label: '▶️ 继续任务', url: base + '/' + encodeURIComponent(topic) + '/publish?message=c', clear: true }]
+        : [];
+      const hint = actions.length
+        ? '\n点「▶️ 继续任务」从失败处接着跑（' + Math.round(waitSec / 60) + ' 分钟内有效）'
+        : '';
+      const cardOk = await pushApprovalCard(
         '❌ 本轮运行失败 (turn ' + turn + ' / step ' + step + ')',
-        'session: ' + sessionId + '\nerror: ' + err,
-        false,
-        'turnError',
+        'session: ' + sessionId + '\nerror: ' + err + hint,
+        { tags: ['rotating_light'], actions },
       );
+      if (!cardOk || !actions.length) return;
+      const llm = await loadLlm();
+      if (!llm || typeof llm.createUserMessage !== 'function' || typeof agent.steer !== 'function') return;
+      continueArmed = {
+        sessionId,
+        expireAt: Date.now() + waitSec * 1000,
+        steer(text) {
+          agent.steer(llm.createUserMessage({
+            content: [{ type: 'text', text }],
+            source: { kind: 'plugin', plugin: 'phone-push' },
+          }));
+        },
+      };
+      // 轮询手机上的「继续」指令（按钮发布 'c'；手打 继续/continue 同样有效）
+      const subprocess = ctx.get('subprocess');
+      if (subprocess === undefined || typeof subprocess.spawn !== 'function') return;
+      const nodePath = await subprocess.resolveExecutable('node');
+      const pollUrl = base + '/' + encodeURIComponent(topic) + '/json';
+      const after = Math.floor(Date.now() / 1000) - 5; // 回拨 5s 抵消时钟偏差
+      const waitMs = waitSec * 1000;
+      try {
+        const handle = subprocess.spawn({
+          argv: [nodePath, '-e', CONTINUE_POLL_SCRIPT, pollUrl, String(after), String(waitMs)],
+          stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 2048 } },
+          graceMs: waitMs + 45000, // 必须盖过整个等待窗口
+        });
+        const outcome = await waitDone(ctx, handle, waitMs + 15000, 'continue poll timed out');
+        const done = outcome.value || {};
+        const code = done.exitCode !== undefined ? done.exitCode : (done.code !== undefined ? done.code : -1);
+        const answer = collectedText(handle).best;
+        console.log('[phone-push] continue poll:', code === 0 ? answer : 'FAILED ' + clip(answer, 120));
+        const armed = continueArmed;
+        continueArmed = null;
+        if (code === 0 && armed && armed.sessionId === sessionId && Date.now() < armed.expireAt && /continue/.test(answer)) {
+          try {
+            armed.steer('上一轮在 turn ' + turn + ' / step ' + step + ' 失败（' + clip(err, 120) + '）。请从失败处继续完成任务，先简述恢复思路再动手。');
+            console.log('[phone-push] continue steered into session ' + sessionId);
+          } catch (e2) {
+            console.error('[phone-push] steer failed:', msgOf(e2));
+          }
+        }
+      } catch (error) {
+        console.error('[phone-push] continue poll error:', msgOf(error));
+      }
     } catch (error) {
-      console.error('[phone-push] agent-error handler error:', String(error));
+      console.error('[phone-push] agent-error handler error:', msgOf(error));
     }
   });
   console.log('[phone-push] watching agent errors');
