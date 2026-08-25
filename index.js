@@ -182,6 +182,13 @@ function clip(text, max) {
   return text.length > max ? text.slice(0, max) + '...' : text;
 }
 
+// 卡片按钮的对外基地址：优先 publicBase（手机可达），否则沿用发布地址。
+function phoneActionBase(st, publishBase) {
+  let pb = '';
+  try { pb = String((st || {}).publicBase || '').trim().replace(/\/+$/, ''); } catch {}
+  return pb || publishBase;
+}
+
 /**
  * 按「URL 编码后」的预算截断文本：中文经 encodeURIComponent 膨胀约 9 倍，
  * 按字符数截断可能造出数 KB 的 URL 被 ntfy 拒收。逐字符累计编码成本，
@@ -457,11 +464,7 @@ export function apply(ctx, config) {
   }
   async function pushApprovalCard(title, message, opts = {}) {
     const publishBase = server.replace(/\/+$/, ''); // 发布走本机/内网：零外部依赖
-    let actionBase = publishBase;
-    try {
-      const pb = String((st() || {}).publicBase || '').replace(/\/+$/, '');
-      if (pb) actionBase = pb; // 按钮指向手机可达的对外地址
-    } catch {}
+    const actionBase = phoneActionBase(st(), publishBase); // 按钮指向手机可达的对外地址
     const payload = {
       topic,
       title,
@@ -696,11 +699,7 @@ export function apply(ctx, config) {
         ? Math.min(st0.continueWaitSec, 3600)
         : 600;
       const base = server.replace(/\/+$/, '');
-      let actionBase2 = base;
-      try {
-        const pb = String(st0.publicBase || '').replace(/\/+$/, '');
-        if (pb) actionBase2 = pb; // 按钮指向手机可达的对外地址
-      } catch {}
+      const actionBase2 = phoneActionBase(st0, base);
       const actions = canSteer
         ? [{ action: 'http', label: '▶️ 继续任务', url: actionBase2 + '/' + encodeURIComponent(topic) + '/publish?message=c', clear: true }]
         : [];
