@@ -1,8 +1,11 @@
 /**
- * phone-push — ntfy 手机推送提醒插件（宿主端）v3
+ * phone-push — ntfy 手机推送提醒插件（宿主端）
  *
- * 后台任务结束 / 子代理结束 / 本轮运行失败 / 长对话回复完成 → 推送到手机；
- * 附 notify_phone / phone_push_toggle 工具。
+ * 功能：
+ *  - 后台任务结束 / 子代理结束 / 本轮运行失败 / 长对话回复完成 → 推送到手机；
+ *  - 手机审批：权限请求推卡片到手机，通知栏回复 y/n 直接决定放行与否，
+ *    超时或停用时回落到电脑端原应答链；
+ *  - notify_phone（手动推送）/ phone_push_toggle（聊天开关）两个模型工具。
  *
  * 开关面板：设置弹层侧栏的独立「手机推送」页（client.js 注册到
  * settings.section 席位），读写官方设置服务的 'phone-push' 命名空间，
@@ -24,8 +27,6 @@ const DEFAULT_SERVER = 'https://ntfy.sh';
 const DEFAULT_TIMEOUT_MS = 20000;
 const ROUTE_PATH = '/phone-push/api';
 const TURN_DONE_MIN_MS = 3 * 60 * 1000; // 整轮超过 3 分钟才值得推
-// 构建戳：启动日志可核对运行中的到底是哪一版代码。
-const BUILD_ID = '20260825-1620-blackbox2';
 
 function msgOf(error) {
   return error && error.message ? error.message : String(error);
@@ -45,6 +46,9 @@ async function loadZ() {
     return null;
   }
 }
+
+/** 五个通知通道的唯一清单；HTTP 补丁白名单以此为准。 */
+const CHANNEL_KEYS = ['job', 'subagent', 'turnError', 'turnDone', 'approval'];
 
 function buildSchema(z) {
   return z.object({
@@ -147,6 +151,37 @@ function buildUrl(server, topic, title, message, priority, tags) {
   parts.push('priority=' + encodeURIComponent(priority || 'default'));
   if (tags && tags.length > 0) parts.push('tags=' + encodeURIComponent(tags.join(',')));
   return server.replace(/\/+$/, '') + '/' + encodeURIComponent(topic) + '/publish?' + parts.join('&');
+}
+
+/**
+ * 等待子进程结束，超过 ms 毫秒则终止之并抛出超时错误；
+ * 正常结束返回 { value: doneInfo }。push 与审批轮询共用。
+ */
+async function waitDone(ctx, handle, ms, timeoutMessage) {
+  const timer = ctx.timeout(ms);
+  timer.catch(() => {});
+  const raced = timer.then(() => {
+    try { handle.terminate(); } catch {}
+    throw new Error(timeoutMessage);
+  });
+  raced.catch(() => {});
+  return await Promise.race([
+    handle.done.then((value) => ({ value })),
+    raced,
+  ]);
+}
+
+/** 读取子进程捕获缓冲：stdout 优先、stderr 兜底，均裁剪首尾空白。 */
+function collectedText(handle) {
+  let out = '';
+  let err = '';
+  try {
+    if (handle.collected && handle.collected.stdout) out = String(handle.collected.stdout.readFrom(0).text || '');
+    if (handle.collected && handle.collected.stderr) err = String(handle.collected.stderr.readFrom(0).text || '');
+  } catch {}
+  out = out.trim();
+  err = err.trim();
+  return { out, err, best: out || err };
 }
 
 function responseJson(res, status, value) {
@@ -262,12 +297,8 @@ export function apply(ctx, config) {
   const runningSince = new WeakMap();
 
   async function push(title, message, priority, tags, cwdHint) {
-    if (!topic) {
-      return { ok: false, error: 'ntfy topic 未配置（见启动日志的配置指引）' };
-    }
-    if (!st().enabled) {
-      return { ok: false, error: 'phone-push 已在设置页停用' };
-    }
+    if (!topic) return { ok: false, error: 'ntfy topic 未配置（见启动日志的配置指引）' };
+    if (!st().enabled) return { ok: false, error: 'phone-push 已在设置页停用' };
     const subprocess = ctx.get('subprocess');
     if (subprocess === undefined || typeof subprocess.spawn !== 'function') {
       return { ok: false, error: 'subprocess service unavailable' };
@@ -297,32 +328,19 @@ export function apply(ctx, config) {
       return { ok: false, error: 'spawn failed: ' + msgOf(error) };
     }
 
-    const timeoutP = ctx.timeout(timeoutMs);
-    timeoutP.catch(() => {});
-    const raced = timeoutP.then(() => { throw new Error('phone-push timed out after ' + timeoutMs + 'ms'); });
-    raced.catch(() => {});
-
     let outcome;
     try {
-      outcome = await Promise.race([
-        handle.done.then((value) => ({ value })),
-        raced,
-      ]);
+      outcome = await waitDone(ctx, handle, timeoutMs, 'phone-push timed out after ' + timeoutMs + 'ms');
     } catch (error) {
-      try { handle.terminate(); } catch {}
       return { ok: false, error: msgOf(error) };
     }
 
     const done = outcome.value || {};
     const exitCode = done.exitCode !== undefined ? done.exitCode : (done.code !== undefined ? done.code : -1);
-    let output = '';
-    try {
-      if (handle.collected && handle.collected.stdout) output = String(handle.collected.stdout.readFrom(0).text || '').trim();
-      if (!output && handle.collected && handle.collected.stderr) output = String(handle.collected.stderr.readFrom(0).text || '').trim();
-    } catch {}
-    console.log('[phone-push]', exitCode === 0 ? 'sent' : 'FAILED', 'exitCode=' + exitCode, clip(output, 200));
-    if (exitCode === 0) return { ok: true, detail: clip(output, 300) };
-    return { ok: false, error: 'exit code ' + exitCode + ': ' + clip(output, 220) };
+    const captured = collectedText(handle);
+    console.log('[phone-push]', exitCode === 0 ? 'sent' : 'FAILED', 'exitCode=' + exitCode, clip(captured.best, 200));
+    if (exitCode === 0) return { ok: true, detail: clip(captured.best, 300) };
+    return { ok: false, error: 'exit code ' + exitCode + ': ' + clip(captured.best, 220) };
   }
 
   function notify(title, message, good, channel) {
@@ -387,7 +405,7 @@ export function apply(ctx, config) {
           if (typeof parsed.enabled === 'boolean') patch.enabled = parsed.enabled;
           if (parsed.channels && typeof parsed.channels === 'object' && !Array.isArray(parsed.channels)) {
             const c = {};
-            for (const key of ['job', 'subagent', 'turnError', 'turnDone', 'approval']) {
+            for (const key of CHANNEL_KEYS) {
               if (typeof parsed.channels[key] === 'boolean') c[key] = parsed.channels[key];
             }
             if (Object.keys(c).length > 0) patch.channels = c;
@@ -514,37 +532,25 @@ export function apply(ctx, config) {
         if (subprocess === undefined || typeof subprocess.spawn !== 'function') return next();
         const nodePath = await subprocess.resolveExecutable('node');
         const pollUrl = server.replace(/\/+$/, '') + '/' + encodeURIComponent(topic) + '/json';
+        // graceMs 必须盖过整个等待窗口，否则长驻轮询子进程会被提前回收。
         const handle = subprocess.spawn({
           argv: [nodePath, '-e', APPROVAL_POLL_SCRIPT, pollUrl, String(after)],
           stdio: { stdin: 'ignore', stdout: { maxBytes: 8192 }, stderr: { maxBytes: 4096 } },
           graceMs: 120000,
         });
-        const timeoutP = ctx.timeout(APPROVAL_WAIT_MS + 15000);
-        timeoutP.catch(() => {});
-        const raced = timeoutP.then(() => { throw new Error('phone-approval wait timed out'); });
-        raced.catch(() => {});
+        // 外层比轮询器自身 90 秒封顶再多给 15 秒，留出刷管道与读结果的余量。
         let outcome;
         try {
-          outcome = await Promise.race([
-            handle.done.then((value) => ({ value })),
-            raced,
-          ]);
-        } catch (error) {
-          try { handle.terminate(); } catch {}
+          outcome = await waitDone(ctx, handle, APPROVAL_WAIT_MS + 15000, 'phone-approval wait timed out');
+        } catch {
           console.log('[phone-push] approval phone answer: timeout');
           return next();
         }
         void handle.terminate?.();
-        let text = '';
-        let errText = '';
-        try {
-          if (handle.collected && handle.collected.stdout) text = String(handle.collected.stdout.readFrom(0).text || '');
-          if (handle.collected && handle.collected.stderr) errText = String(handle.collected.stderr.readFrom(0).text || '');
-        } catch {}
-        if (!text) text = errText;
-        console.log('[phone-push] approval phone answer:', clip(text, 400), errText ? '|| STDERR: ' + clip(errText, 400) : '');
-        if (/DECISION allow/.test(text)) return 'allowed-once';
-        if (/DECISION deny/.test(text)) return 'rejected';
+        const answer = collectedText(handle).best;
+        console.log('[phone-push] approval phone answer:', clip(answer, 400));
+        if (/DECISION allow/.test(answer)) return 'allowed-once';
+        if (/DECISION deny/.test(answer)) return 'rejected';
         return next();
       } finally {
         approvalPending = false;
@@ -676,5 +682,5 @@ export function apply(ctx, config) {
     },
   });
 
-  console.log('[phone-push] ready; server=' + server + ' topic=' + topic + ' build=' + BUILD_ID);
+  console.log('[phone-push] ready; server=' + server + ' topic=' + topic);
 }

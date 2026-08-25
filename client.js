@@ -1,11 +1,11 @@
 /**
- * phone-push — 手机推送设置页（浏览器端）v3
+ * phone-push — 手机推送设置页（浏览器端）
  *
  * 注册到 `settings.section` 席位：设置弹层侧栏出现独立「手机推送」页。
  * 提供：
  *  - 总开关（停用一切推送）
- *  - 四个通知通道独立开关：后台任务 / 子代理 / 本轮失败 / 回复完成
- *  - 空闲判定开关 + 时间窗循环按钮
+ *  - 五个通知通道独立开关：后台任务 / 子代理 / 本轮失败 / 手机审批 / 回复完成
+ *  - 空闲判定开关 + 在场时间窗循环按钮（1/2/5 分钟三档）
  * lazy-CJS 包协议（window.__ModuleLoader__.load），零依赖零构建。
  * 关键：对象级 exports.inject = ['slots']（vision-toolkit 验证过的模式），
  * 加载器等 slots 服务就绪后才调 apply，ctx.slots 随即可直接使用。
@@ -28,6 +28,20 @@ window.__ModuleLoader__.load({
         else flat.push(c)
       }
       return React.createElement.apply(React, [type, props].concat(flat))
+    }
+
+    // 服务端状态 JSON → 组件模型；GET 初始化与 POST 响应共用同一形状。
+    function toModel(json) {
+      return { enabled: json.enabled !== false, channels: json.channels || {}, idle: json.idle || {} }
+    }
+
+    // 在场时间窗只有 1/2/5 分钟三档：把任意秒数归档并给出展示文案。
+    function idleBucket(seconds) {
+      return seconds >= 300 ? 300 : (seconds >= 120 ? 120 : 60)
+    }
+    function idleLabel(seconds) {
+      var b = idleBucket(seconds)
+      return b === 300 ? '5 分钟' : (b === 120 ? '2 分钟' : '1 分钟')
     }
 
     function Switch(props) {
@@ -79,9 +93,7 @@ window.__ModuleLoader__.load({
           fetch('/phone-push/api')
             .then(function (r) { return r.json() })
             .then(function (json) {
-              if (alive && json && json.ok) {
-                setModel({ enabled: json.enabled !== false, channels: json.channels || {}, idle: json.idle || {} })
-              }
+              if (alive && json && json.ok) setModel(toModel(json))
             })
             .catch(function () {})
           return function () { alive = false }
@@ -97,7 +109,7 @@ window.__ModuleLoader__.load({
             .then(function (r) { return r.json() })
             .then(function (json) {
               if (json && json.ok) {
-                setModel({ enabled: json.enabled !== false, channels: json.channels || {}, idle: json.idle || {} })
+                setModel(toModel(json))
               } else {
                 setError((json && json.message) || '操作失败')
               }
@@ -113,7 +125,7 @@ window.__ModuleLoader__.load({
 
         var ch = model.channels || {}
         var idle = model.idle || {}
-        var idleLabel = idle.seconds >= 300 ? '5 分钟' : (idle.seconds >= 120 ? '2 分钟' : '1 分钟')
+        var windowLabel = idleLabel(idle.seconds)
 
         var row = function (label, hint, node, dim) {
           return h('div', {
@@ -171,11 +183,11 @@ window.__ModuleLoader__.load({
                 },
                 onClick: function () {
                   if (!model.enabled || idle.enabled === false) return
-                  var cur = idle.seconds >= 300 ? 300 : (idle.seconds >= 120 ? 120 : 60)
+                  var cur = idleBucket(idle.seconds)
                   var next = cur === 60 ? 120 : (cur === 120 ? 300 : 60)
                   patch({ idle: { seconds: next } })
                 },
-              }, idleLabel),
+              }, windowLabel),
               !model.enabled),
           ),
         )
