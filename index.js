@@ -87,7 +87,7 @@ const NODE_SCRIPT =
 // 审批卡片专用发布器：POST JSON 才装得下 action 按钮定义（GET 的 URL 预算不够）。
 // argv[1]=服务器根地址 argv[2]=完整 JSON 正文（topic/title/message/actions…）。
 const APPROVAL_PUSH_SCRIPT =
-  "const [srv,body]=process.argv.slice(1);" +
+  "const [srv,enc]=process.argv.slice(1);const body=decodeURIComponent(enc||'');" +
   "fetch(srv,{method:'POST',headers:{'Content-Type':'application/json'},body}).then(async r=>{const t=await r.text();" +
   "console.log('HTTP '+r.status+' '+String(t).slice(0,180));" +
   "if(!r.ok)process.exit(1)" +
@@ -422,7 +422,7 @@ export function apply(ctx, config) {
     let handle;
     try {
       handle = subprocess.spawn({
-        argv: [nodePath, '-e', APPROVAL_PUSH_SCRIPT, base, JSON.stringify(payload)],
+        argv: [nodePath, '-e', APPROVAL_PUSH_SCRIPT, base, encodeURIComponent(JSON.stringify(payload))],
         stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
         graceMs: 20000,
       });
@@ -621,6 +621,7 @@ export function apply(ctx, config) {
   let approvalPending = false; // 同一时刻只处理一个手机审批；并发请求直接放行电脑端。
   ctx.on('approval/request', async (req, next) => {
     try {
+      console.log('[phone-push] approval ask received:', clip(String((req && (req.toolName || req.reason)) || 'unknown'), 80));
       if (!topic) return next();
       const s = st();
       if (!s.enabled || (s.channels && s.channels.approval === false)) return next();
