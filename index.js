@@ -78,6 +78,7 @@ function buildSchema(z) {
     }),
     approvalWaitSec: z.number().default(90), // 手机审批等待窗口；超时回落电脑端
     continueWaitSec: z.number().default(600), // 失败推送后允许点「继续」的窗口
+    publicBase: z.string().default(''), // 手机侧可达的对外地址；空 = 沿用 server
     idle: z.object({
       enabled: z.boolean().default(true),
       seconds: z.number().default(120), // 此 schemastery 版本没有 .integer()
@@ -91,6 +92,7 @@ const FALLBACK_STATE = {
   channels: Object.fromEntries(CHANNEL_KEYS.map((k) => [k, k !== 'turnDone'])),
   approvalWaitSec: 90,
   continueWaitSec: 600,
+  publicBase: '',
   idle: { enabled: true, seconds: 120 },
 };
 
@@ -387,6 +389,7 @@ export function apply(ctx, config) {
       idle: { ...(s.idle || {}) },
       approvalWaitSec: Number.isSafeInteger(s.approvalWaitSec) ? s.approvalWaitSec : 90,
       continueWaitSec: Number.isSafeInteger(s.continueWaitSec) ? s.continueWaitSec : 600,
+      publicBase: typeof s.publicBase === 'string' ? s.publicBase : '',
     };
   }
 
@@ -453,7 +456,12 @@ export function apply(ctx, config) {
     return btoa(bin).split('+').join('-').split('/').join('_');
   }
   async function pushApprovalCard(title, message, opts = {}) {
-    const base = server.replace(/\/+$/, '');
+    const publishBase = server.replace(/\/+$/, ''); // 发布走本机/内网：零外部依赖
+    let actionBase = publishBase;
+    try {
+      const pb = String((st() || {}).publicBase || '').replace(/\/+$/, '');
+      if (pb) actionBase = pb; // 按钮指向手机可达的对外地址
+    } catch {}
     const payload = {
       topic,
       title,
@@ -461,15 +469,15 @@ export function apply(ctx, config) {
       priority: 4, // high；此 ntfy 的 root JSON API 只认数字优先级，字符串会 400
       tags: opts.tags || ['bell'],
       actions: opts.actions || [
-        { action: 'http', label: '✅ 允许', url: base + '/' + encodeURIComponent(topic) + '/publish?message=y', clear: true },
-        { action: 'http', label: '❌ 拒绝', url: base + '/' + encodeURIComponent(topic) + '/publish?message=n', clear: true },
+        { action: 'http', label: '✅ 允许', url: actionBase + '/' + encodeURIComponent(topic) + '/publish?message=y', clear: true },
+        { action: 'http', label: '❌ 拒绝', url: actionBase + '/' + encodeURIComponent(topic) + '/publish?message=n', clear: true },
       ],
     };
     const bodyStr = JSON.stringify(payload);
     // 直连优先：宿主进程原生 fetch，零子进程 → 零引号层 → 零损耗
     if (typeof fetch === 'function') {
       try {
-        const r = await fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: bodyStr });
+        const r = await fetch(publishBase, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: bodyStr });
         const t = await r.text();
         console.log('[phone-push] approval card direct', r.status, clip(t, 120));
         if (r.ok) return true;
@@ -491,7 +499,7 @@ export function apply(ctx, config) {
     let handle;
     try {
       handle = subprocess.spawn({
-        argv: [nodePath, '-e', APPROVAL_PUSH_SCRIPT, base, b64urlUtf8(JSON.stringify(payload))],
+        argv: [nodePath, '-e', APPROVAL_PUSH_SCRIPT, publishBase, b64urlUtf8(JSON.stringify(payload))],
         stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
         graceMs: 20000,
       });
@@ -593,6 +601,10 @@ export function apply(ctx, config) {
           if (Number.isSafeInteger(parsed.continueWaitSec) && parsed.continueWaitSec >= 60 && parsed.continueWaitSec <= 3600) {
             patch.continueWaitSec = parsed.continueWaitSec;
           }
+          if (typeof parsed.publicBase === 'string') {
+            const pb = parsed.publicBase.trim().replace(/\/+$/, '');
+            if (pb.length <= 200) patch.publicBase = pb;
+          }
           if (parsed.idle && typeof parsed.idle === 'object' && !Array.isArray(parsed.idle)) {
             const g = {};
             if (typeof parsed.idle.enabled === 'boolean') g.enabled = parsed.idle.enabled;
@@ -684,8 +696,13 @@ export function apply(ctx, config) {
         ? Math.min(st0.continueWaitSec, 3600)
         : 600;
       const base = server.replace(/\/+$/, '');
+      let actionBase2 = base;
+      try {
+        const pb = String(st0.publicBase || '').replace(/\/+$/, '');
+        if (pb) actionBase2 = pb; // 按钮指向手机可达的对外地址
+      } catch {}
       const actions = canSteer
-        ? [{ action: 'http', label: '▶️ 继续任务', url: base + '/' + encodeURIComponent(topic) + '/publish?message=c', clear: true }]
+        ? [{ action: 'http', label: '▶️ 继续任务', url: actionBase2 + '/' + encodeURIComponent(topic) + '/publish?message=c', clear: true }]
         : [];
       const hint = actions.length
         ? '\n点「▶️ 继续任务」从失败处接着跑（' + Math.round(waitSec / 60) + ' 分钟内有效）'
