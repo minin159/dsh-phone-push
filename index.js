@@ -85,9 +85,9 @@ const NODE_SCRIPT =
   "}).catch(e=>{console.error('ERR '+(e&&e.message||e));process.exit(1)})";
 
 // 审批卡片专用发布器：POST JSON 才装得下 action 按钮定义（GET 的 URL 预算不够）。
-// argv[1]=服务器根地址 argv[2]=完整 JSON 正文（topic/title/message/actions…）。
+// argv[1]=服务器根地址 argv[2]=base64url(JSON) —— 纯安全字符，免疫任何 argv 引号层。
 const APPROVAL_PUSH_SCRIPT =
-  "const [srv,enc]=process.argv.slice(1);const body=Buffer.from(enc||'','base64url').toString('utf8');console.log('DBG enc='+enc.length+' dec='+body.length+' head='+String(body).slice(0,48));" +
+  "const [srv,enc]=process.argv.slice(1);const body=Buffer.from(enc||'','base64url').toString('utf8');" +
   "fetch(srv,{method:'POST',headers:{'Content-Type':'application/json'},body}).then(async r=>{const t=await r.text();" +
   "console.log('HTTP '+r.status+' '+String(t).slice(0,180));" +
   "if(!r.ok)process.exit(1)" +
@@ -397,8 +397,7 @@ export function apply(ctx, config) {
   // ── 审批卡片：POST JSON 发布，附一键 ✅允许 / ❌拒绝 按钮 ───────────────────
   // 按钮点击 = ntfy 向本频道发布一条 y / n 消息；轮询器按普通回复识别，
   // 与手打输入殊途同归。卡片发送失败时返回 false，调用方立即回落电脑端。
-  // 载荷经 base64url 穿管：dsh 的 Windows spawn 引号层会吞引号/百分号，
-  // 纯 [A-Za-z0-9-_] 是唯一稳态。btoa 只认拉丁字符，中文/emoji 先转 UTF-8 字节。
+  // 载荷经 base64url 穿管：纯 [A-Za-z0-9-_] 对任何 argv 引号/转义层都免疫。
   function b64urlUtf8(text) {
     const bytes = new TextEncoder().encode(text);
     let bin = '';
@@ -643,7 +642,6 @@ export function apply(ctx, config) {
   let approvalPending = false; // 同一时刻只处理一个手机审批；并发请求直接放行电脑端。
   ctx.on('approval/request', async (req, next) => {
     try {
-      console.log('[phone-push] approval ask received:', clip(String((req && (req.toolName || req.reason)) || 'unknown'), 80));
       if (!topic) return next();
       const s = st();
       if (!s.enabled || (s.channels && s.channels.approval === false)) return next();
