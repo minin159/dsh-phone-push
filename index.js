@@ -69,7 +69,8 @@ function buildSchema(z) {
 
 const FALLBACK_STATE = {
   enabled: true,
-  channels: { job: true, subagent: true, turnError: true, turnDone: false, approval: true },
+  // 与 buildSchema 的默认值保持一致：仅 turnDone 出厂关闭。
+  channels: Object.fromEntries(CHANNEL_KEYS.map((k) => [k, k !== 'turnDone'])),
   idle: { enabled: true, seconds: 120 },
 };
 

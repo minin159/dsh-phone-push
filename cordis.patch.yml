@@ -1,6 +1,13 @@
 # phone-push bundle 层：把推送插件挂进组合树（宿主端 index.js 走包根导出）
+#
+# 个人频道名（topic）不要写在这里——本文件会随仓库公开。
+# 请把它放到用户层 $DSH_HOME/profiles/web/cordis.patch.yml：
+#
+#   - id: phone-push
+#     config:
+#       topic: 你的随机频道名
+#
+# 未配置 topic 时插件保持停用并在启动日志打印指引。
 - insert:
     - id: phone-push
       name: 'phone-push'
-      config:
-        topic: dsh-task-lmxkc

@@ -21,13 +21,7 @@ window.__ModuleLoader__.load({
 
     function h(type, props) {
       var children = Array.prototype.slice.call(arguments, 2)
-      var flat = []
-      for (var i = 0; i < children.length; i++) {
-        var c = children[i]
-        if (Array.isArray(c)) for (var j = 0; j < c.length; j++) flat.push(c[j])
-        else flat.push(c)
-      }
-      return React.createElement.apply(React, [type, props].concat(flat))
+      return React.createElement.apply(React, [type, props].concat(children))
     }
 
     // 服务端状态 JSON → 组件模型；GET 初始化与 POST 响应共用同一形状。

@@ -38,19 +38,19 @@ dsh plugin --profile web add github:<you>/phone-push
 
 ## ⚙️ 配置 / Configure
 
-在个人补丁层（如 `cordis.patch.yml`）中填入你自己的频道：
+个人频道名（topic）**不要写进插件仓库文件**（它会随仓库公开）。推荐写到用户层覆盖：
+
+`$DSH_HOME/profiles/web/cordis.patch.yml`：
 
 ```yaml
-plugins:
-  - insert:
-      - id: phone-push
-        config:
-          topic: my-task-7x2kq      # 必填：与你手机订阅的频道一致
-          # server: https://ntfy.sh # 可选：自建 ntfy 时替换
-          # timeoutMs: 20000        # 可选：单次推送超时
+- id: phone-push
+  config:
+    topic: my-task-7x2kq      # 与你手机订阅的频道一致
+    # server: https://ntfy.sh # 可选：自建 ntfy 时替换
 ```
 
-> ⚠️ 不配置 topic 则推送整体停用并打印指引——避免把陌生安装的通知发进别人的频道。
+> 用户层条目按 id 覆盖 bundle 层的整份 config。
+> 不配置 topic 则推送整体停用并打印指引——避免把陌生安装的通知发进别人的频道。
 
 ## ⚖️ 手机审批工作原理
 
