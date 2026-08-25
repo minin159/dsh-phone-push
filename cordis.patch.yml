@@ -1,0 +1,6 @@
+# phone-push bundle 层：把推送插件挂进组合树（宿主端 index.js 走包根导出）
+- insert:
+    - id: phone-push
+      name: 'phone-push'
+      config:
+        topic: dsh-task-lmxkc

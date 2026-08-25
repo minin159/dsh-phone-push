@@ -1,0 +1,680 @@
+/**
+ * phone-push — ntfy 手机推送提醒插件（宿主端）v3
+ *
+ * 后台任务结束 / 子代理结束 / 本轮运行失败 / 长对话回复完成 → 推送到手机；
+ * 附 notify_phone / phone_push_toggle 工具。
+ *
+ * 开关面板：设置弹层侧栏的独立「手机推送」页（client.js 注册到
+ * settings.section 席位），读写官方设置服务的 'phone-push' 命名空间，
+ * applies:'live'——改动热生效、持久化到 settings.yaml、无需重启。
+ */
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+
+export const name = 'phone-push';
+
+/** ctx.timeout 来自 timer 混入；tools 是工具注册表。settings/webServer 为可选，走函数式注入。 */
+export const inject = ['timer', 'tools'];
+
+// 不设个人默认值：topic 是推送的"钥匙"，必须由使用者在自己的
+// cordis.patch.yml 里显式配置；留空则推送停用并打印配置指引，
+// 避免把陌生安装的通知发进别人的频道。
+const DEFAULT_TOPIC = '';
+const DEFAULT_SERVER = 'https://ntfy.sh';
+const DEFAULT_TIMEOUT_MS = 20000;
+const ROUTE_PATH = '/phone-push/api';
+const TURN_DONE_MIN_MS = 3 * 60 * 1000; // 整轮超过 3 分钟才值得推
+// 构建戳：启动日志可核对运行中的到底是哪一版代码。
+const BUILD_ID = '20260825-1620-blackbox2';
+
+function msgOf(error) {
+  return error && error.message ? error.message : String(error);
+}
+
+/** 加载 schemastery：优先裸说明符，失败则从正在运行的 dsh 入口锚定解析。 */
+async function loadZ() {
+  try {
+    return (await import('@deepseek-ai/schemastery')).default;
+  } catch {}
+  try {
+    const req = createRequire(process.argv[1] || import.meta.url);
+    const resolved = req.resolve('@deepseek-ai/schemastery');
+    return (await import(pathToFileURL(resolved).href)).default;
+  } catch (error) {
+    console.error('[phone-push] cannot load schemastery:', msgOf(error));
+    return null;
+  }
+}
+
+function buildSchema(z) {
+  return z.object({
+    enabled: z.boolean().default(true),
+    channels: z.object({
+      job: z.boolean().default(true),
+      subagent: z.boolean().default(true),
+      turnError: z.boolean().default(true),
+      turnDone: z.boolean().default(false),
+      approval: z.boolean().default(true),
+    }),
+    idle: z.object({
+      enabled: z.boolean().default(true),
+      seconds: z.number().default(120), // 此 schemastery 版本没有 .integer()
+    }),
+  });
+}
+
+const FALLBACK_STATE = {
+  enabled: true,
+  channels: { job: true, subagent: true, turnError: true, turnDone: false, approval: true },
+  idle: { enabled: true, seconds: 120 },
+};
+
+const NODE_SCRIPT =
+  "const u=process.argv[1];" +
+  "fetch(u).then(async r=>{const t=await r.text();" +
+  "console.log('HTTP '+r.status+' '+String(t).slice(0,180));" +
+  "if(!r.ok)process.exit(1)" +
+  "}).catch(e=>{console.error('ERR '+(e&&e.message||e));process.exit(1)})";
+
+// 手机审批轮询器：在 ntfy JSON 归档里找用户对审批卡的回复。
+// 只认 event==='message' 且非本插件自发的卡片（标题以 🔐 开头），
+// 回复以 y/yes/ok/同意/批准/允许 开头 → allow；n/no/拒绝/否 → deny；到点 → timeout。
+const APPROVAL_POLL_SCRIPT =
+  "const [u,after]=process.argv.slice(1);" +
+  "const YES=/^(y|yes|ok|okay|同意|批准|允许)/i,NO=/^(n|no|拒绝|否|不)/i;" +
+  "const deadline=Date.now()+90000;" +
+  "let decision='';" +
+  "(async()=>{" +
+  "while(!decision && Date.now()<deadline){" +
+  " try{const r=await fetch(u+'?poll=1&since='+after,{signal:AbortSignal.timeout(8000)});const t=await r.text();" +
+  "  for(const line of t.split('\\n')){" +
+  "   if(!line.trim())continue;" +
+  "   try{const j=JSON.parse(line);" +
+  "    if(j.event!=='message')continue;" +
+  "    if(j.time<Number(after))continue;" + // 双保险：只认比卡片新的消息
+  "    const isCard=typeof j.title==='string'&&j.title.indexOf('\\u{1F510}')===0;" +
+  "    const m=String(j.message||'').trim();" +
+  "    if(!m||isCard)continue;" +
+  "    if(YES.test(m)){decision='allow';break}" +
+  "    if(NO.test(m)){decision='deny';break}" +
+  "   }catch{}" +
+  "  }" +
+  " }catch(e){}" +
+  " if(!decision) await new Promise(r=>setTimeout(r,4000));" +
+  "}" +
+  "if(!decision) decision='timeout';" +
+  "console.log('DECISION '+decision);" +
+  // 统一出口：Windows 管道异步缓冲下，循环内 process.exit 会把未刷新的
+  // DECISION 行连同进程一起蒸发；等 800ms 刷净再退。
+  "await new Promise(r=>setTimeout(r,800));" +
+  "process.exit(0)" +
+  "})().catch(function(){process.exit(1)})";
+
+// 等手机答复的窗口；超时后放行给原应答链（电脑端弹窗照常可决）。
+const APPROVAL_WAIT_MS = 90000;
+
+function clip(text, max) {
+  text = String(text == null ? '' : text);
+  return text.length > max ? text.slice(0, max) + '...' : text;
+}
+
+/**
+ * 按「URL 编码后」的预算截断文本：中文经 encodeURIComponent 膨胀约 9 倍，
+ * 按字符数截断可能造出数 KB 的 URL 被 ntfy 拒收。逐字符累计编码成本，
+ * 超预算即截断并加省略号。
+ */
+function clipForUrl(text, encodedBudget) {
+  text = String(text == null ? '' : text);
+  let used = 0;
+  let out = '';
+  for (const ch of text) {
+    const cost = encodeURIComponent(ch).length;
+    if (used + cost > encodedBudget) {
+      out += '...';
+      break;
+    }
+    out += ch;
+    used += cost;
+  }
+  return out;
+}
+
+function buildUrl(server, topic, title, message, priority, tags) {
+  const parts = [];
+  // GET 发布走 URL 传参；title/message 各留独立编码预算，保证总 URL 可控。
+  if (title) parts.push('title=' + encodeURIComponent(clipForUrl(title, 200)));
+  if (message) parts.push('message=' + encodeURIComponent(clipForUrl(message, 1200)));
+  parts.push('priority=' + encodeURIComponent(priority || 'default'));
+  if (tags && tags.length > 0) parts.push('tags=' + encodeURIComponent(tags.join(',')));
+  return server.replace(/\/+$/, '') + '/' + encodeURIComponent(topic) + '/publish?' + parts.join('&');
+}
+
+function responseJson(res, status, value) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(value));
+}
+
+function requestError(res, status, code, message) {
+  responseJson(res, status, { ok: false, code, message });
+}
+
+const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+/**
+ * 同源校验：Host 必须是本机回环地址（防 DNS rebinding 与非本机直连）；
+ * 浏览器发起的 POST 还会带 Origin，额外要求其 host 与请求 host 一致。
+ * curl 等非浏览器客户端不带 Origin，仅由 Host 白名单约束。
+ */
+function sameOriginPost(req) {
+  const host = String(req.headers.host || '');
+  if (!LOCAL_HOST_RE.test(host)) return false;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+function readJson(req) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 16384) {
+        rejectPromise(new RangeError('request body too large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => {
+      try {
+        resolvePromise(body.length > 0 ? JSON.parse(body) : {});
+      } catch (error) {
+        rejectPromise(error);
+      }
+    });
+    req.on('error', rejectPromise);
+  });
+}
+
+/** 插件入口。 */
+export function apply(ctx, config) {
+  const server = typeof config?.server === 'string' && config.server.length > 0 ? config.server : DEFAULT_SERVER;
+  const topic = typeof config?.topic === 'string' && config.topic.length > 0 ? config.topic : DEFAULT_TOPIC;
+  const timeoutMs = Number.isSafeInteger(config?.timeoutMs) && config.timeoutMs > 0 ? config.timeoutMs : DEFAULT_TIMEOUT_MS;
+  if (!topic) {
+    console.log('[phone-push] 未配置 ntfy topic，推送已停用。请在 cordis.patch.yml 的 config.topic 填入你自己的频道名，并在手机 ntfy App 订阅同名频道。');
+  }
+
+  // 官方设置命名空间：设置页卡片与持久化都依赖它。
+  // inject 本身就会等服务就绪，不设超时兜底——超时只会制造"冷启动慢→永久降级"的新失败模式；
+  // 服务真的缺席时 Promise 挂起也无妨（等同无卡片运行），HTTP 写接口仅会在 bootstrap 进行中短暂等待。
+  let settingsHandle = null;
+  const ready = new Promise((resolveReady) => {
+    if (typeof ctx.inject !== 'function') {
+      console.log('[phone-push] no inject capability; running with defaults');
+      resolveReady(null);
+      return;
+    }
+    ctx.inject(['settings'], (scope) => {
+      (async () => {
+        try {
+          if (scope && scope.settings) {
+            const z = await loadZ();
+            if (z) {
+              settingsHandle = scope.settings.register('phone-push', buildSchema(z), { applies: 'live' });
+              console.log('[phone-push] settings namespace registered');
+            } else {
+              console.log('[phone-push] schemastery unavailable; running with defaults (no settings card)');
+            }
+          } else {
+            console.log('[phone-push] settings service absent; running with defaults');
+          }
+        } catch (error) {
+          console.error('[phone-push] settings bootstrap failed:', msgOf(error));
+        } finally {
+          resolveReady(settingsHandle);
+        }
+      })();
+    });
+  });
+
+  /** 当前生效配置（命名空间未就绪时回退默认值）。 */
+  function st() {
+    if (settingsHandle) {
+      try { return settingsHandle.get(); } catch {}
+    }
+    return FALLBACK_STATE;
+  }
+
+  /** 当前配置的对外视图（HTTP GET/POST 响应共用）。 */
+  function stateView() {
+    const s = st();
+    return { ok: true, enabled: !!s.enabled, channels: { ...(s.channels || {}) }, idle: { ...(s.idle || {}) } };
+  }
+
+  // 最近一次用户输入（进入本轮）的时间；0 = 本次启动后还没有对话。
+  let lastUserInputAt = 0;
+  // 正在运行中的 agent → 开始时间（用于"回复完成"推送）。
+  const runningSince = new WeakMap();
+
+  async function push(title, message, priority, tags, cwdHint) {
+    if (!topic) {
+      return { ok: false, error: 'ntfy topic 未配置（见启动日志的配置指引）' };
+    }
+    if (!st().enabled) {
+      return { ok: false, error: 'phone-push 已在设置页停用' };
+    }
+    const subprocess = ctx.get('subprocess');
+    if (subprocess === undefined || typeof subprocess.spawn !== 'function') {
+      return { ok: false, error: 'subprocess service unavailable' };
+    }
+    let nodePath;
+    try {
+      nodePath = await subprocess.resolveExecutable('node');
+    } catch (error) {
+      return { ok: false, error: 'cannot resolve node executable: ' + msgOf(error) };
+    }
+    const policy = ctx.get('sandboxPolicy');
+    const cwd = cwdHint || (policy && policy.workspaceRoot) || undefined;
+    const url = buildUrl(server, topic, title, message, priority, tags);
+    let handle;
+    try {
+      handle = subprocess.spawn({
+        argv: [nodePath, '-e', NODE_SCRIPT, url],
+        ...(cwd !== undefined ? { cwd } : {}),
+        stdio: {
+          stdin: 'ignore',
+          stdout: { maxBytes: 4096 },
+          stderr: { maxBytes: 4096 },
+        },
+        graceMs: 2000,
+      });
+    } catch (error) {
+      return { ok: false, error: 'spawn failed: ' + msgOf(error) };
+    }
+
+    const timeoutP = ctx.timeout(timeoutMs);
+    timeoutP.catch(() => {});
+    const raced = timeoutP.then(() => { throw new Error('phone-push timed out after ' + timeoutMs + 'ms'); });
+    raced.catch(() => {});
+
+    let outcome;
+    try {
+      outcome = await Promise.race([
+        handle.done.then((value) => ({ value })),
+        raced,
+      ]);
+    } catch (error) {
+      try { handle.terminate(); } catch {}
+      return { ok: false, error: msgOf(error) };
+    }
+
+    const done = outcome.value || {};
+    const exitCode = done.exitCode !== undefined ? done.exitCode : (done.code !== undefined ? done.code : -1);
+    let output = '';
+    try {
+      if (handle.collected && handle.collected.stdout) output = String(handle.collected.stdout.readFrom(0).text || '').trim();
+      if (!output && handle.collected && handle.collected.stderr) output = String(handle.collected.stderr.readFrom(0).text || '').trim();
+    } catch {}
+    console.log('[phone-push]', exitCode === 0 ? 'sent' : 'FAILED', 'exitCode=' + exitCode, clip(output, 200));
+    if (exitCode === 0) return { ok: true, detail: clip(output, 300) };
+    return { ok: false, error: 'exit code ' + exitCode + ': ' + clip(output, 220) };
+  }
+
+  function notify(title, message, good, channel) {
+    const ch = String(channel || 'manual');
+    const s = st();
+    if (!s.enabled) return;
+    if (s.channels && s.channels[ch] === false) {
+      console.log('[phone-push] skipped (channel "' + ch + '" off): ' + clip(title, 60));
+      return;
+    }
+    // 空闲判定：手动推送与本轮失败永远放行；环境类推送在你刚互动过时静音。
+    const ambient = ch === 'job' || ch === 'subagent' || ch === 'turnDone';
+    if (ambient && s.idle && s.idle.enabled !== false && lastUserInputAt > 0) {
+      const gap = Date.now() - lastUserInputAt;
+      if (gap < (s.idle.seconds || 120) * 1000) {
+        console.log('[phone-push] skipped (user active ' + Math.round(gap / 1000) + 's ago): ' + clip(title, 60));
+        return;
+      }
+    }
+    void push(
+      title,
+      message,
+      good ? 'default' : 'high',
+      [good ? 'white_check_mark' : 'bell'],
+    ).catch((error) => console.error('[phone-push] notify rejected:', msgOf(error)));
+  }
+
+  // ── 设置页 HTTP 接口（GET 读状态 / POST 部分更新）────────────────────────
+  ctx.inject?.(['webServer'], (webCtx) => {
+    webCtx.effect(() => {
+      const dispose = webCtx.webServer.register({
+        kind: 'exact',
+        path: ROUTE_PATH,
+        handler: async (req, res) => {
+          if (req.method === 'GET') {
+            responseJson(res, 200, stateView());
+            return;
+          }
+          if (req.method !== 'POST') {
+            res.setHeader('Allow', 'GET, POST');
+            requestError(res, 405, 'method-not-allowed', 'Use GET or POST');
+            return;
+          }
+          if (!sameOriginPost(req)) {
+            requestError(res, 403, 'origin-rejected', 'The request must originate from this DSH Web application');
+            return;
+          }
+          let parsed;
+          try {
+            parsed = await readJson(req);
+          } catch (error) {
+            requestError(res, 400, 'invalid-request', msgOf(error));
+            return;
+          }
+          await ready;
+          if (!settingsHandle) {
+            requestError(res, 503, 'settings-unavailable', 'settings namespace not ready');
+            return;
+          }
+          // 收敛为合法补丁：{enabled?, channels?, idle?}
+          const patch = {};
+          if (typeof parsed.enabled === 'boolean') patch.enabled = parsed.enabled;
+          if (parsed.channels && typeof parsed.channels === 'object' && !Array.isArray(parsed.channels)) {
+            const c = {};
+            for (const key of ['job', 'subagent', 'turnError', 'turnDone', 'approval']) {
+              if (typeof parsed.channels[key] === 'boolean') c[key] = parsed.channels[key];
+            }
+            if (Object.keys(c).length > 0) patch.channels = c;
+          }
+          if (parsed.idle && typeof parsed.idle === 'object' && !Array.isArray(parsed.idle)) {
+            const g = {};
+            if (typeof parsed.idle.enabled === 'boolean') g.enabled = parsed.idle.enabled;
+            if (Number.isSafeInteger(parsed.idle.seconds) && parsed.idle.seconds >= 30 && parsed.idle.seconds <= 3600) {
+              g.seconds = parsed.idle.seconds;
+            }
+            if (Object.keys(g).length > 0) patch.idle = g;
+          }
+          try {
+            await settingsHandle.update(patch);
+          } catch (error) {
+            requestError(res, 409, 'settings-rejected', msgOf(error));
+            return;
+          }
+          console.log('[phone-push] settings updated via page: ' + JSON.stringify(st()));
+          responseJson(res, 200, stateView());
+        },
+      });
+      return dispose;
+    }, 'phone-push: api route');
+  });
+
+  // ── 后台任务完成监听 ─────────────────────────────────────────────────────
+  const jobs = ctx.get('jobs');
+  if (jobs !== undefined && typeof jobs.onJobDone === 'function') {
+    ctx.effect(() => jobs.onJobDone((snapshot) => {
+      try {
+        const label = snapshot.label || snapshot.kind || snapshot.id;
+        const status = String(snapshot.status);
+        const good = status === 'completed';
+        const lines = [
+          'id: ' + String(snapshot.id) + '  kind: ' + String(snapshot.kind),
+          'status: ' + status,
+        ];
+        if (snapshot.detail) lines.push(clip(snapshot.detail, 300));
+        notify(
+          (good ? '✅ 后台任务完成: ' : '⚠️ 后台任务结束: ') + clip(label, 80),
+          lines.join('\n'),
+          good,
+          'job',
+        );
+      } catch (error) {
+        console.error('[phone-push] job-done handler error:', String(error));
+      }
+    }));
+    console.log('[phone-push] watching background jobs');
+  } else {
+    console.log('[phone-push] jobs service unavailable; job notifications disabled');
+  }
+
+  // ── 子代理生命周期监听 ───────────────────────────────────────────────────
+  ctx.on('subagent/end', (info) => {
+    try {
+      const reason = String(info.stopReason || 'unknown');
+      const good = reason === 'completed';
+      notify(
+        (good ? '🤖 子代理完成 (' : '🤖 子代理结束 (') + reason + ')',
+        'provider: ' + String(info.provider || '?') + '\nid: ' + String(info.id || '?'),
+        good,
+        'subagent',
+      );
+    } catch (error) {
+      console.error('[phone-push] subagent-end handler error:', String(error));
+    }
+  });
+  console.log('[phone-push] watching subagent lifecycle');
+
+  // ── 本轮运行失败监听（agent/error：一步或一轮出错）────────────────────────
+  // 30 秒去抖是「跨会话共享配额」：错误风暴时每 30 秒至多推一条，
+  // 无论来自哪个会话——宁可少推，不轰炸。
+  let lastTurnErrorPushAt = 0;
+  ctx.on('agent/error', (payload) => {
+    try {
+      const now = Date.now();
+      if (now - lastTurnErrorPushAt < 30000) return;
+      lastTurnErrorPushAt = now;
+      let sessionId = '?';
+      try { sessionId = String(payload.agent?.session?.header?.id || payload.agent?.id || '?'); } catch {}
+      const turn = payload.turn !== undefined ? String(payload.turn) : '?';
+      const step = payload.step !== undefined ? String(payload.step) : '?';
+      const err = clip(msgOf(payload.error), 260);
+      notify(
+        '❌ 本轮运行失败 (turn ' + turn + ' / step ' + step + ')',
+        'session: ' + sessionId + '\nerror: ' + err,
+        false,
+        'turnError',
+      );
+    } catch (error) {
+      console.error('[phone-push] agent-error handler error:', String(error));
+    }
+  });
+  console.log('[phone-push] watching agent errors');
+
+  // ── 手机审批（approval/request waterfall）────────────────────────────────
+  // 拦截审批请求 → 推卡片到手机 → 用户在通知栏直接回复 y/n：
+  //   allow → 'allowed-once'；deny → 'rejected'；超时/停用/未配置 → next() 放行原应答链。
+  // 与空闲判定无关（审批阻塞任务，等同 turnError 级别，永远推送）。
+  let approvalPending = false; // 同一时刻只处理一个手机审批；并发请求直接放行电脑端。
+  ctx.on('approval/request', async (req, next) => {
+    try {
+      if (!topic) return next();
+      const s = st();
+      if (!s.enabled || (s.channels && s.channels.approval === false)) return next();
+      if (approvalPending) {
+        console.log('[phone-push] approval: another ask is pending on the phone; falling through');
+        return next();
+      }
+      approvalPending = true;
+      try {
+        const tool = clip(String(req.toolName || 'unknown'), 60);
+        const reason = clip(msgOf(req.reason ?? ''), 200);
+        const after = Math.floor(Date.now() / 1000) - 5; // 回拨 5s 抵消时钟偏差
+        notify(
+          '🔐 手机审批：' + tool,
+          (reason ? reason + '\n' : '') + '回复 y=允许，n=拒绝（' + Math.round(APPROVAL_WAIT_MS / 1000) + ' 秒内；超时转回电脑端）',
+          undefined,
+          'approval',
+        );
+        const subprocess = ctx.get('subprocess');
+        if (subprocess === undefined || typeof subprocess.spawn !== 'function') return next();
+        const nodePath = await subprocess.resolveExecutable('node');
+        const pollUrl = server.replace(/\/+$/, '') + '/' + encodeURIComponent(topic) + '/json';
+        const handle = subprocess.spawn({
+          argv: [nodePath, '-e', APPROVAL_POLL_SCRIPT, pollUrl, String(after)],
+          stdio: { stdin: 'ignore', stdout: { maxBytes: 8192 }, stderr: { maxBytes: 4096 } },
+          graceMs: 120000,
+        });
+        const timeoutP = ctx.timeout(APPROVAL_WAIT_MS + 15000);
+        timeoutP.catch(() => {});
+        const raced = timeoutP.then(() => { throw new Error('phone-approval wait timed out'); });
+        raced.catch(() => {});
+        let outcome;
+        try {
+          outcome = await Promise.race([
+            handle.done.then((value) => ({ value })),
+            raced,
+          ]);
+        } catch (error) {
+          try { handle.terminate(); } catch {}
+          console.log('[phone-push] approval phone answer: timeout');
+          return next();
+        }
+        void handle.terminate?.();
+        let text = '';
+        let errText = '';
+        try {
+          if (handle.collected && handle.collected.stdout) text = String(handle.collected.stdout.readFrom(0).text || '');
+          if (handle.collected && handle.collected.stderr) errText = String(handle.collected.stderr.readFrom(0).text || '');
+        } catch {}
+        if (!text) text = errText;
+        console.log('[phone-push] approval phone answer:', clip(text, 400), errText ? '|| STDERR: ' + clip(errText, 400) : '');
+        if (/DECISION allow/.test(text)) return 'allowed-once';
+        if (/DECISION deny/.test(text)) return 'rejected';
+        return next();
+      } finally {
+        approvalPending = false;
+      }
+    } catch (error) {
+      console.error('[phone-push] approval handler error:', msgOf(error));
+      return next();
+    }
+  });
+  console.log('[phone-push] watching approval requests');
+
+  // ── 用户输入时间戳（空闲判定的依据）────────────────────────────────────
+  // 监听 inserted（新消息入队 = 用户刚发言）而非 claimed（消息被消费）：
+  // claimed 对轮内 next-step 批次同样触发，会把长任务执行期误判为"用户在场"，
+  // 恰好在人离开电脑等推送的场景把 job/subagent 推送静音。
+  ctx.on('agent/inbox/inserted', () => {
+    lastUserInputAt = Date.now();
+  });
+
+  // ── 长对话回复完成（turnDone 通道）───────────────────────────────────────
+  ctx.on('agent/status', (payload) => {
+    try {
+      const agent = payload.agent;
+      const status = String(payload.status);
+      if (status === 'running') {
+        runningSince.set(agent, Date.now());
+        return;
+      }
+      if (status !== 'idle') return;
+      const startedAt = runningSince.get(agent);
+      if (startedAt === undefined) return;
+      runningSince.delete(agent);
+      const duration = Date.now() - startedAt;
+      if (duration < TURN_DONE_MIN_MS) return; // 短对话不值得推
+      const minutes = Math.round(duration / 60000);
+      notify(
+        '💬 回复完成 (' + minutes + ' 分钟长对话)',
+        '这轮跑了 ' + minutes + ' 分钟，回来看看吧。',
+        true,
+        'turnDone',
+      );
+    } catch (error) {
+      console.error('[phone-push] agent-status handler error:', String(error));
+    }
+  });
+  console.log('[phone-push] watching long-turn completion');
+
+  // ── 面向模型的手动推送工具 ───────────────────────────────────────────────
+  ctx.tools.register({
+    name: 'notify_phone',
+    description: "Send a custom push notification to the user's phone via ntfy. Use it to remind the user about long-running tasks or when their attention is needed.",
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        title: { type: 'string', description: 'Short notification title.' },
+        message: { type: 'string', description: 'Optional notification body.' },
+        priority: { type: 'string', description: 'ntfy priority: low, default, or high. Defaults to high.' },
+      },
+      required: ['title'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          detail: { type: 'string' },
+          error: { type: 'string' },
+        },
+        required: ['ok'],
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: value && value.ok
+          ? 'Push sent to phone.' + (value.detail ? ' [' + String(value.detail) + ']' : '')
+          : 'Push failed: ' + String((value && value.error) || 'unknown error'),
+      }],
+    },
+    async execute(args, exec) {
+      const cwdHint = exec?.agent?.session?.header?.cwd;
+      return await push(args.title, args.message || '', String(args.priority || 'high'), ['bell'], typeof cwdHint === 'string' ? cwdHint : undefined);
+    },
+  });
+
+  // ── 自主开关工具：用户在聊天里说"开/关手机推送"时由模型调用 ───────────────
+  ctx.tools.register({
+    name: 'phone_push_toggle',
+    description: "Enable or disable the phone-push notification feature. Call this when the user asks to turn phone push on or off (e.g. \"关掉手机推送\" / \"打开推送提醒\"). enabled=true turns it on, false turns it off.",
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        enabled: { type: 'boolean', description: 'true = enable phone push, false = disable it.' },
+      },
+      required: ['enabled'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          enabled: { type: 'boolean' },
+          error: { type: 'string' },
+        },
+        required: ['ok'],
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: value && value.ok
+          ? 'Phone push is now ' + (value.enabled ? 'ENABLED ✅' : 'DISABLED 🔇') + ' (hot-applied, no restart).'
+          : 'Toggle failed: ' + String((value && value.error) || 'unknown error'),
+      }],
+    },
+    async execute(args) {
+      await ready;
+      if (!settingsHandle) {
+        return { ok: false, error: 'settings namespace not ready' };
+      }
+      try {
+        await settingsHandle.update({ enabled: !!args.enabled });
+      } catch (error) {
+        return { ok: false, error: msgOf(error) };
+      }
+      const s = st();
+      console.log('[phone-push] toggled via chat tool:', s.enabled ? 'enabled' : 'disabled');
+      return { ok: true, enabled: !!s.enabled };
+    },
+  });
+
+  console.log('[phone-push] ready; server=' + server + ' topic=' + topic + ' build=' + BUILD_ID);
+}
