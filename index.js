@@ -411,7 +411,7 @@ export function apply(ctx, config) {
       topic,
       title,
       message,
-      priority: 'high',
+      priority: 4, // high；此 ntfy 的 root JSON API 只认数字优先级，字符串会 400
       tags: ['bell'],
       actions: [
         { action: 'http', label: '✅ 允许', url: base + '/' + encodeURIComponent(topic) + '/publish?message=y', clear: true },
