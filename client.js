@@ -5,7 +5,9 @@
  * 提供：
  *  - 总开关（停用一切推送）
  *  - 五个通知通道独立开关：后台任务 / 子代理 / 本轮失败 / 手机审批 / 回复完成
+ *  - 审批等待窗循环按钮（30秒/90秒/3分/5分）
  *  - 空闲判定开关 + 在场时间窗循环按钮（1/2/5 分钟三档）
+ *  - 「发送测试消息」一键自检全链路
  * lazy-CJS 包协议（window.__ModuleLoader__.load），零依赖零构建。
  * 关键：对象级 exports.inject = ['slots']（vision-toolkit 验证过的模式），
  * 加载器等 slots 服务就绪后才调 apply，ctx.slots 随即可直接使用。
@@ -26,16 +28,29 @@ window.__ModuleLoader__.load({
 
     // 服务端状态 JSON → 组件模型；GET 初始化与 POST 响应共用同一形状。
     function toModel(json) {
-      return { enabled: json.enabled !== false, channels: json.channels || {}, idle: json.idle || {} }
+      return {
+        enabled: json.enabled !== false,
+        channels: json.channels || {},
+        idle: json.idle || {},
+        wait: typeof json.approvalWaitSec === 'number' ? json.approvalWaitSec : 90,
+      }
     }
 
-    // 在场时间窗只有 1/2/5 分钟三档：把任意秒数归档并给出展示文案。
+    // 在场时间窗只有 1/2/5 分钟三档；审批等待窗有 30秒/90秒/3分/5分 四档。
     function idleBucket(seconds) {
       return seconds >= 300 ? 300 : (seconds >= 120 ? 120 : 60)
     }
     function idleLabel(seconds) {
       var b = idleBucket(seconds)
       return b === 300 ? '5 分钟' : (b === 120 ? '2 分钟' : '1 分钟')
+    }
+    function waitBucket(sec) {
+      var n = Number(sec) || 90
+      return n <= 30 ? 30 : (n <= 90 ? 90 : (n <= 180 ? 180 : 300))
+    }
+    function waitLabel(sec) {
+      var b = waitBucket(sec)
+      return b < 60 ? b + ' 秒' : Math.round(b / 60) + ' 分钟'
     }
 
     function Switch(props) {
@@ -73,6 +88,16 @@ window.__ModuleLoader__.load({
       }, h('span', { style: knob }))
     }
 
+    // 循环按钮的共用样式（在场时间窗 / 审批等待窗）。
+    function cyclerStyle(enabled) {
+      return {
+        font: 'inherit', fontSize: '12px', cursor: enabled ? 'pointer' : 'default',
+        color: 'var(--dsw-alias-label-secondary, inherit)',
+        border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.25))',
+        borderRadius: '8px', background: 'transparent', padding: '3px 10px',
+      }
+    }
+
     function makeCard() {
       function Card() {
         var st = React.useState(null)
@@ -81,6 +106,9 @@ window.__ModuleLoader__.load({
         var errState = React.useState('')
         var error = errState[0]
         var setError = errState[1]
+        var okState = React.useState('')
+        var okMsg = okState[0]
+        var setOk = okState[1]
 
         React.useEffect(function () {
           var alive = true
@@ -95,6 +123,7 @@ window.__ModuleLoader__.load({
 
         function patch(body) {
           setError('')
+          setOk('')
           return fetch('/phone-push/api', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -102,11 +131,28 @@ window.__ModuleLoader__.load({
           })
             .then(function (r) { return r.json() })
             .then(function (json) {
-              if (json && json.ok) {
+              if (json && json.ok && json.channels) {
                 setModel(toModel(json))
               } else {
                 setError((json && json.message) || '操作失败')
               }
+            })
+            .catch(function () { setError('网络错误') })
+        }
+
+        // 一键自检：走宿主端完整 push 管线，结果直接显示在面板上。
+        function sendTest() {
+          setError('')
+          setOk('')
+          fetch('/phone-push/api', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ test: true }),
+          })
+            .then(function (r) { return r.json() })
+            .then(function (j) {
+              if (j && j.ok && j.test && j.test.ok) setOk('✓ 测试已推送到手机，收到即全链路畅通')
+              else setError('测试失败：' + ((j && j.test && j.test.error) || '未知错误'))
             })
             .catch(function () { setError('网络错误') })
         }
@@ -157,24 +203,30 @@ window.__ModuleLoader__.load({
               Switch({ on: model.enabled, onChange: function () { patch({ enabled: !model.enabled }) }, label: '启用手机推送提醒' }),
             ),
             error ? h('div', { style: { color: 'var(--dsw-alias-label-error, #E54D4D)', fontSize: '12px', marginTop: '6px' } }, error) : null,
+            okMsg ? h('div', { style: { color: 'var(--dsw-alias-label-success, #3AA76D)', fontSize: '12px', marginTop: '6px' } }, okMsg) : null,
             // 分隔线
             h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.15))', margin: '10px 0 2px' } }),
             // 通道行
             row('后台任务', '跑完/中断时', Switch({ small: true, on: ch.job !== false, disabled: !model.enabled, onChange: function () { patch({ channels: { job: ch.job === false } }) }, label: '后台任务通知' }), !model.enabled),
             row('子代理', '结束时', Switch({ small: true, on: ch.subagent !== false, disabled: !model.enabled, onChange: function () { patch({ channels: { subagent: ch.subagent === false } }) }, label: '子代理通知' }), !model.enabled),
             row('本轮运行失败', '总是高优先级', Switch({ small: true, on: ch.turnError !== false, disabled: !model.enabled, onChange: function () { patch({ channels: { turnError: ch.turnError === false } }) }, label: '失败通知' }), !model.enabled),
-            row('手机审批', '审批请求推到手机，回复 y/n 直接决定', Switch({ small: true, on: ch.approval !== false, disabled: !model.enabled, onChange: function () { patch({ channels: { approval: ch.approval === false } }) }, label: '手机审批' }), !model.enabled),
+            row('手机审批', '卡片带允许/拒绝按钮，也可回复 y/n', Switch({ small: true, on: ch.approval !== false, disabled: !model.enabled, onChange: function () { patch({ channels: { approval: ch.approval === false } }) }, label: '手机审批' }), !model.enabled),
+            row('审批等待', '超时回落电脑弹窗',
+              h('button', {
+                style: cyclerStyle(model.enabled),
+                onClick: function () {
+                  if (!model.enabled) return
+                  var order = [30, 90, 180, 300]
+                  var cur = waitBucket(model.wait)
+                  patch({ approvalWaitSec: order[(order.indexOf(cur) + 1) % order.length] })
+                },
+              }, waitLabel(model.wait)),
+              !model.enabled),
             row('回复完成', '整轮超过 3 分钟才推，附主要结论句', Switch({ small: true, on: ch.turnDone === true, disabled: !model.enabled, onChange: function () { patch({ channels: { turnDone: ch.turnDone !== true } }) }, label: '回复完成通知' }), !model.enabled),
             row('空闲才推送', '刚互动过就静音环境类', Switch({ small: true, on: idle.enabled !== false, disabled: !model.enabled, onChange: function () { patch({ idle: { enabled: idle.enabled === false } }) }, label: '空闲判定' }), !model.enabled),
             row('在场时间窗', null,
               h('button', {
-                style: {
-                  font: 'inherit', fontSize: '12px', cursor: model.enabled ? 'pointer' : 'default',
-                  color: 'var(--dsw-alias-label-secondary, inherit)',
-                  border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.25))',
-                  borderRadius: '8px', background: 'transparent', padding: '3px 10px',
-                  opacity: (!model.enabled || idle.enabled === false) ? 0.45 : 1,
-                },
+                style: cyclerStyle(model.enabled && idle.enabled !== false),
                 onClick: function () {
                   if (!model.enabled || idle.enabled === false) return
                   var cur = idleBucket(idle.seconds)
@@ -183,6 +235,21 @@ window.__ModuleLoader__.load({
                 },
               }, windowLabel),
               !model.enabled),
+            // 自检入口
+            h('div', { style: { display: 'flex', justifyContent: 'center', marginTop: '8px' } },
+              h('button', {
+                style: {
+                  font: 'inherit', fontSize: '12px',
+                  cursor: model.enabled ? 'pointer' : 'default',
+                  color: 'var(--dsw-alias-label-secondary, inherit)',
+                  border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.25))',
+                  borderRadius: '8px', background: 'transparent', padding: '4px 14px',
+                },
+                disabled: !model.enabled,
+                title: '向你的手机发一条测试消息，验证全链路',
+                onClick: sendTest,
+              }, '🧪 发送测试消息'),
+            ),
           ),
         )
         } catch (renderError) {

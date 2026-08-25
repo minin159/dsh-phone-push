@@ -3,9 +3,10 @@
  *
  * 功能：
  *  - 后台任务结束 / 子代理结束 / 本轮运行失败 / 长对话回复完成 → 推送到手机；
- *  - 手机审批：权限请求推卡片到手机，通知栏回复 y/n 直接决定放行与否，
+ *  - 手机审批：权限请求推卡片到手机，点按钮或通知栏回复 y/n 直接决定放行与否，
  *    超时或停用时回落到电脑端原应答链；
- *  - notify_phone（手动推送）/ phone_push_toggle（聊天开关）两个模型工具。
+ *  - notify_phone（手动推送）/ phone_push_toggle（聊天开关）两个模型工具；
+ *  - 设置页「发送测试消息」一键自检全链路。
  *
  * 开关面板：设置弹层侧栏的独立「手机推送」页（client.js 注册到
  * settings.section 席位），读写官方设置服务的 'phone-push' 命名空间，
@@ -20,7 +21,7 @@ export const name = 'phone-push';
 export const inject = ['timer', 'tools'];
 
 // 不设个人默认值：topic 是推送的"钥匙"，必须由使用者在自己的
-// cordis.patch.yml 里显式配置；留空则推送停用并打印配置指引，
+// 用户层覆盖里显式配置；留空则推送停用并打印配置指引，
 // 避免把陌生安装的通知发进别人的频道。
 const DEFAULT_TOPIC = '';
 const DEFAULT_SERVER = 'https://ntfy.sh';
@@ -60,6 +61,7 @@ function buildSchema(z) {
       turnDone: z.boolean().default(false),
       approval: z.boolean().default(true),
     }),
+    approvalWaitSec: z.number().default(90), // 手机审批等待窗口；超时回落电脑端
     idle: z.object({
       enabled: z.boolean().default(true),
       seconds: z.number().default(120), // 此 schemastery 版本没有 .integer()
@@ -71,6 +73,7 @@ const FALLBACK_STATE = {
   enabled: true,
   // 与 buildSchema 的默认值保持一致：仅 turnDone 出厂关闭。
   channels: Object.fromEntries(CHANNEL_KEYS.map((k) => [k, k !== 'turnDone'])),
+  approvalWaitSec: 90,
   idle: { enabled: true, seconds: 120 },
 };
 
@@ -81,13 +84,23 @@ const NODE_SCRIPT =
   "if(!r.ok)process.exit(1)" +
   "}).catch(e=>{console.error('ERR '+(e&&e.message||e));process.exit(1)})";
 
-// 手机审批轮询器：在 ntfy JSON 归档里找用户对审批卡的回复。
+// 审批卡片专用发布器：POST JSON 才装得下 action 按钮定义（GET 的 URL 预算不够）。
+// argv[1]=服务器根地址 argv[2]=完整 JSON 正文（topic/title/message/actions…）。
+const APPROVAL_PUSH_SCRIPT =
+  "const [srv,body]=process.argv.slice(1);" +
+  "fetch(srv,{method:'POST',headers:{'Content-Type':'application/json'},body}).then(async r=>{const t=await r.text();" +
+  "console.log('HTTP '+r.status+' '+String(t).slice(0,180));" +
+  "if(!r.ok)process.exit(1)" +
+  "}).catch(e=>{console.error('ERR '+(e&&e.message||e));process.exit(1)})";
+
+// 手机审批轮询器：在 ntfy JSON 归档里找用户对审批卡的回应。
 // 只认 event==='message' 且非本插件自发的卡片（标题以 🔐 开头），
-// 回复以 y/yes/ok/同意/批准/允许 开头 → allow；n/no/拒绝/否 → deny；到点 → timeout。
+// 回应以 y/yes/ok/同意/批准/允许 开头 → allow；n/no/拒绝/否 → deny；到点 → timeout。
+// 卡片上的「允许/拒绝」按钮会向本频道发布 y / n 消息——轮询器按普通回复识别。
 const APPROVAL_POLL_SCRIPT =
-  "const [u,after]=process.argv.slice(1);" +
+  "const [u,after,wait]=process.argv.slice(1);" +
   "const YES=/^(y|yes|ok|okay|同意|批准|允许)/i,NO=/^(n|no|拒绝|否|不)/i;" +
-  "const deadline=Date.now()+90000;" +
+  "const deadline=Date.now()+(Number(wait)||90000);" +
   "let decision='';" +
   "(async()=>{" +
   "while(!decision && Date.now()<deadline){" +
@@ -114,9 +127,6 @@ const APPROVAL_POLL_SCRIPT =
   "await new Promise(r=>setTimeout(r,800));" +
   "process.exit(0)" +
   "})().catch(function(){process.exit(1)})";
-
-// 等手机答复的窗口；超时后放行给原应答链（电脑端弹窗照常可决）。
-const APPROVAL_WAIT_MS = 90000;
 
 function clip(text, max) {
   text = String(text == null ? '' : text);
@@ -276,7 +286,7 @@ export function apply(ctx, config) {
   const topic = typeof config?.topic === 'string' && config.topic.length > 0 ? config.topic : DEFAULT_TOPIC;
   const timeoutMs = Number.isSafeInteger(config?.timeoutMs) && config.timeoutMs > 0 ? config.timeoutMs : DEFAULT_TIMEOUT_MS;
   if (!topic) {
-    console.log('[phone-push] 未配置 ntfy topic，推送已停用。请在 cordis.patch.yml 的 config.topic 填入你自己的频道名，并在手机 ntfy App 订阅同名频道。');
+    console.log('[phone-push] 未配置 ntfy topic，推送已停用。请在用户层 cordis.patch.yml 里用 - id: phone-push / config: topic 覆盖，并在手机 ntfy App 订阅同名频道。');
   }
 
   // 官方设置命名空间：设置页卡片与持久化都依赖它。
@@ -323,7 +333,13 @@ export function apply(ctx, config) {
   /** 当前配置的对外视图（HTTP GET/POST 响应共用）。 */
   function stateView() {
     const s = st();
-    return { ok: true, enabled: !!s.enabled, channels: { ...(s.channels || {}) }, idle: { ...(s.idle || {}) } };
+    return {
+      ok: true,
+      enabled: !!s.enabled,
+      channels: { ...(s.channels || {}) },
+      idle: { ...(s.idle || {}) },
+      approvalWaitSec: Number.isSafeInteger(s.approvalWaitSec) ? s.approvalWaitSec : 90,
+    };
   }
 
   // 最近一次用户输入（进入本轮）的时间；0 = 本次启动后还没有对话。
@@ -378,6 +394,55 @@ export function apply(ctx, config) {
     return { ok: false, error: 'exit code ' + exitCode + ': ' + clip(captured.best, 220) };
   }
 
+  // ── 审批卡片：POST JSON 发布，附一键 ✅允许 / ❌拒绝 按钮 ───────────────────
+  // 按钮点击 = ntfy 向本频道发布一条 y / n 消息；轮询器按普通回复识别，
+  // 与手打输入殊途同归。卡片发送失败时返回 false，调用方立即回落电脑端。
+  async function pushApprovalCard(title, message) {
+    const subprocess = ctx.get('subprocess');
+    if (subprocess === undefined || typeof subprocess.spawn !== 'function') return false;
+    let nodePath;
+    try {
+      nodePath = await subprocess.resolveExecutable('node');
+    } catch (error) {
+      console.error('[phone-push] cannot resolve node for approval card:', msgOf(error));
+      return false;
+    }
+    const base = server.replace(/\/+$/, '');
+    const payload = {
+      topic,
+      title,
+      message,
+      priority: 'high',
+      tags: ['bell'],
+      actions: [
+        { action: 'http', label: '✅ 允许', url: base + '/' + encodeURIComponent(topic) + '/publish?message=y', clear: true },
+        { action: 'http', label: '❌ 拒绝', url: base + '/' + encodeURIComponent(topic) + '/publish?message=n', clear: true },
+      ],
+    };
+    let handle;
+    try {
+      handle = subprocess.spawn({
+        argv: [nodePath, '-e', APPROVAL_PUSH_SCRIPT, base, JSON.stringify(payload)],
+        stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } },
+        graceMs: 20000,
+      });
+    } catch (error) {
+      console.error('[phone-push] approval card spawn failed:', msgOf(error));
+      return false;
+    }
+    try {
+      const outcome = await waitDone(ctx, handle, timeoutMs, 'approval card timed out');
+      const done = outcome.value || {};
+      const code = done.exitCode !== undefined ? done.exitCode : (done.code !== undefined ? done.code : -1);
+      const captured = collectedText(handle);
+      console.log('[phone-push] approval card', code === 0 ? 'sent' : 'FAILED', clip(captured.best, 160));
+      return code === 0;
+    } catch (error) {
+      console.error('[phone-push] approval card FAILED:', msgOf(error));
+      return false;
+    }
+  }
+
   function notify(title, message, good, channel) {
     const ch = String(channel || 'manual');
     const s = st();
@@ -403,7 +468,7 @@ export function apply(ctx, config) {
     ).catch((error) => console.error('[phone-push] notify rejected:', msgOf(error)));
   }
 
-  // ── 设置页 HTTP 接口（GET 读状态 / POST 部分更新）────────────────────────
+  // ── 设置页 HTTP 接口（GET 读状态 / POST 部分更新或测试）────────────────────
   ctx.inject?.(['webServer'], (webCtx) => {
     webCtx.effect(() => {
       const dispose = webCtx.webServer.register({
@@ -430,12 +495,20 @@ export function apply(ctx, config) {
             requestError(res, 400, 'invalid-request', msgOf(error));
             return;
           }
+          // 「发送测试消息」：走完整 push 管线（仍受总闸/topic 约束），
+          // 但绕过空闲与通道开关——它本来就是手动诊断动作。
+          if (parsed.test === true) {
+            const r = await push('🧪 插件体检', '测试消息：收到即证明 配置→服务器→手机 全链路畅通 ✓', 'high', ['white_check_mark']);
+            console.log('[phone-push] test push from settings page:', r.ok ? 'sent' : 'FAILED');
+            responseJson(res, 200, { ok: true, test: r });
+            return;
+          }
           await ready;
           if (!settingsHandle) {
             requestError(res, 503, 'settings-unavailable', 'settings namespace not ready');
             return;
           }
-          // 收敛为合法补丁：{enabled?, channels?, idle?}
+          // 收敛为合法补丁：{enabled?, channels?, approvalWaitSec?, idle?}
           const patch = {};
           if (typeof parsed.enabled === 'boolean') patch.enabled = parsed.enabled;
           if (parsed.channels && typeof parsed.channels === 'object' && !Array.isArray(parsed.channels)) {
@@ -444,6 +517,9 @@ export function apply(ctx, config) {
               if (typeof parsed.channels[key] === 'boolean') c[key] = parsed.channels[key];
             }
             if (Object.keys(c).length > 0) patch.channels = c;
+          }
+          if (Number.isSafeInteger(parsed.approvalWaitSec) && parsed.approvalWaitSec >= 15 && parsed.approvalWaitSec <= 600) {
+            patch.approvalWaitSec = parsed.approvalWaitSec;
           }
           if (parsed.idle && typeof parsed.idle === 'object' && !Array.isArray(parsed.idle)) {
             const g = {};
@@ -539,7 +615,7 @@ export function apply(ctx, config) {
   console.log('[phone-push] watching agent errors');
 
   // ── 手机审批（approval/request waterfall）────────────────────────────────
-  // 拦截审批请求 → 推卡片到手机 → 用户在通知栏直接回复 y/n：
+  // 拦截审批请求 → 推带按钮的卡片到手机 → 用户点按钮或回复 y/n：
   //   allow → 'allowed-once'；deny → 'rejected'；超时/停用/未配置 → next() 放行原应答链。
   // 与空闲判定无关（审批阻塞任务，等同 turnError 级别，永远推送）。
   let approvalPending = false; // 同一时刻只处理一个手机审批；并发请求直接放行电脑端。
@@ -554,29 +630,35 @@ export function apply(ctx, config) {
       }
       approvalPending = true;
       try {
+        const waitSec = Number.isSafeInteger(s.approvalWaitSec) && s.approvalWaitSec >= 15
+          ? Math.min(s.approvalWaitSec, 600)
+          : 90;
+        const waitMs = waitSec * 1000;
         const tool = clip(String(req.toolName || 'unknown'), 60);
         const reason = clip(msgOf(req.reason ?? ''), 200);
         const after = Math.floor(Date.now() / 1000) - 5; // 回拨 5s 抵消时钟偏差
-        notify(
+        const cardOk = await pushApprovalCard(
           '🔐 手机审批：' + tool,
-          (reason ? reason + '\n' : '') + '回复 y=允许，n=拒绝（' + Math.round(APPROVAL_WAIT_MS / 1000) + ' 秒内；超时转回电脑端）',
-          undefined,
-          'approval',
+          (reason ? reason + '\n' : '') + '点按钮或回复 y=允许，n=拒绝（' + waitSec + ' 秒内；超时转回电脑端）',
         );
+        if (!cardOk) {
+          console.log('[phone-push] approval card undelivered; falling through to desktop');
+          return next();
+        }
         const subprocess = ctx.get('subprocess');
         if (subprocess === undefined || typeof subprocess.spawn !== 'function') return next();
         const nodePath = await subprocess.resolveExecutable('node');
         const pollUrl = server.replace(/\/+$/, '') + '/' + encodeURIComponent(topic) + '/json';
         // graceMs 必须盖过整个等待窗口，否则长驻轮询子进程会被提前回收。
         const handle = subprocess.spawn({
-          argv: [nodePath, '-e', APPROVAL_POLL_SCRIPT, pollUrl, String(after)],
+          argv: [nodePath, '-e', APPROVAL_POLL_SCRIPT, pollUrl, String(after), String(waitMs)],
           stdio: { stdin: 'ignore', stdout: { maxBytes: 8192 }, stderr: { maxBytes: 4096 } },
-          graceMs: 120000,
+          graceMs: waitMs + 45000,
         });
-        // 外层比轮询器自身 90 秒封顶再多给 15 秒，留出刷管道与读结果的余量。
+        // 外层比轮询器自身窗口再多给 15 秒，留出刷管道与读结果的余量。
         let outcome;
         try {
-          outcome = await waitDone(ctx, handle, APPROVAL_WAIT_MS + 15000, 'phone-approval wait timed out');
+          outcome = await waitDone(ctx, handle, waitMs + 15000, 'phone-approval wait timed out');
         } catch {
           console.log('[phone-push] approval phone answer: timeout');
           return next();
