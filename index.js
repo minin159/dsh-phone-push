@@ -66,7 +66,7 @@ async function loadLlm() {
 /** 五个通知通道的唯一清单；HTTP 补丁白名单以此为准。 */
 const CHANNEL_KEYS = ['job', 'subagent', 'turnError', 'turnDone', 'approval'];
 
-function buildSchema(z) {
+function buildSchema(z, seed = {}) {
   return z.object({
     enabled: z.boolean().default(true),
     channels: z.object({
@@ -76,9 +76,11 @@ function buildSchema(z) {
       turnDone: z.boolean().default(false),
       approval: z.boolean().default(true),
     }),
-    approvalWaitSec: z.number().default(90), // 手机审批等待窗口；超时回落电脑端
-    continueWaitSec: z.number().default(600), // 失败推送后允许点「继续」的窗口
-    publicBase: z.string().default(''), // 手机侧可达的对外地址；空 = 沿用 server
+    // seed = 用户层 cordis.patch.yml 的同键值：作为本机出厂默认注入，
+    // 设置页未改动时即生效（修复 publicBase/continueWaitSec 此前被忽略的问题）。
+    approvalWaitSec: z.number().default(Number.isSafeInteger(seed.approvalWaitSec) && seed.approvalWaitSec >= 15 ? Math.min(seed.approvalWaitSec, 600) : 90), // 手机审批等待窗口；超时回落电脑端
+    continueWaitSec: z.number().default(Number.isSafeInteger(seed.continueWaitSec) && seed.continueWaitSec >= 60 ? Math.min(seed.continueWaitSec, 3600) : 600), // 失败推送后允许点「继续」的窗口
+    publicBase: z.string().default(typeof seed.publicBase === 'string' ? seed.publicBase.trim().replace(/\/+$/, '') : ''), // 手机侧可达的对外地址；空 = 沿用 server
     idle: z.object({
       enabled: z.boolean().default(true),
       seconds: z.number().default(120), // 此 schemastery 版本没有 .integer()
@@ -361,7 +363,7 @@ export function apply(ctx, config) {
           if (scope && scope.settings) {
             const z = await loadZ();
             if (z) {
-              settingsHandle = scope.settings.register('phone-push', buildSchema(z), { applies: 'live' });
+              settingsHandle = scope.settings.register('phone-push', buildSchema(z, config || {}), { applies: 'live' });
               console.log('[phone-push] settings namespace registered');
             } else {
               console.log('[phone-push] schemastery unavailable; running with defaults (no settings card)');
