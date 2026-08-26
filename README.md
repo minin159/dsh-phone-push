@@ -5,9 +5,9 @@
 [![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20Web-black)](https://github.com/anthropics/claude-code)
 [![channel](https://img.shields.io/badge/push-ntfy-c3195d)](https://ntfy.sh)
 
-> DeepSeek Harness (DSH) 插件 —— 把电脑上 AI 的工作进度推到手机，在**通知栏点按钮遥控审批**，失败了还能**一键续命**。
+> DeepSeek Harness (DSH) 插件 —— AI 干活你玩手机：**任务完成即时提醒**、**通知栏点按钮遥控审批**、失败了还能**一键续命**。
 >
-> A DSH plugin that pushes agent activity to your phone via [ntfy](https://ntfy.sh), lets you **approve permission requests from the notification shade**, and **resume failed turns with one tap**.
+> A DSH plugin that pushes agent activity to your phone via [ntfy](https://ntfy.sh): instant task-completion alerts, approve permission requests right from the notification shade, and resume failed turns with one tap.
 
 ---
 
@@ -22,7 +22,7 @@
 | 功能 | 说明 |
 |---|---|
 | 🔔 自动推送 | 后台任务结束、子代理生命周期、本轮运行失败时推送到手机 |
-| 💬 长对话完成 | 整轮超过 3 分钟才提醒，附**主要结论句**（可关）|
+| ✅ **任务完成提醒** | 任务跑完手机立刻知道：超过 3 分钟的长任务完成后即时推送，附 **AI 总结的主要结论句**；短轮次自动静音防轰炸（可关）|
 | ⚖️ **手机审批** | 权限请求推成带按钮的卡片：**点 [✅允许]/[❌拒绝]** 或回复 `y`/`n`；超时自动回落电脑端弹窗 |
 | ▶️ **失败续命** | 失败推送自带 [▶️ 继续任务] 按钮——点了插件通过 `agent.steer()` 让 Agent 从断点原地继续 |
 | 🎛️ 设置页面板 | 独立设置页：总开关 + 五通道细分 + 审批等待窗 + 继续等待窗 + 空闲静音 |
