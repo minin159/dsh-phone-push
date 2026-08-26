@@ -1,6 +1,12 @@
-﻿# Changelog
+# Changelog
 
 鏈」鐩伒寰?[Keep a Changelog](https://keepachangelog.com/) 璇箟锛岀増鏈彿閬靛惊 SemVer銆?
+## [1.2.11] - 2026
+
+### Fixed
+- 「继续任务」轮询器改为主进程内原生 fetch 定时器：此前以子进程方式在 agent/error 会话收尾时刻启动，会被生命周期管理收割导致 FAILED、按钮无效
+- 增加令牌防串扰：连续多次失败时旧监听器不再抢占新目标的继续指令
+
 ## [1.2.10] - 2026
 
 ### Fixed
@@ -49,4 +55,5 @@
 
 ### Added
 - 鍒濈増锛歫ob / subagent / turnError / turnDone / approval 浜旈€氶亾鎺ㄩ€?- 绌洪棽闈欓煶鍒ゅ畾銆乣phone_push_toggle` 鑱婂ぉ寮€鍏炽€丠TTP 琛ヤ竵鎺ュ彛銆乼opic 缂虹渷瀹夊叏鍋滅敤
+
 

@@ -149,36 +149,6 @@ const APPROVAL_POLL_SCRIPT =
   "process.exit(0)" +
   "})().catch(function(){process.exit(1)})";
 
-// 失败「继续」轮询器：结构与审批轮询器一致，只认 c/继续/continue 开头的回复；
-// 卡片上的「▶️ 继续任务」按钮发布的正是 'c' 消息。
-const CONTINUE_POLL_SCRIPT =
-  "const [u,after,wait]=process.argv.slice(1);" +
-  "const GO=/^(c|continue|继续)/i;" +
-  "const deadline=Date.now()+(Number(wait)||600000);" +
-  "let decision='';" +
-  "(async()=>{" +
-  "while(!decision && Date.now()<deadline){" +
-  " try{const r=await fetch(u+'?poll=1&since='+after,{signal:AbortSignal.timeout(8000)});const t=await r.text();" +
-  "  for(const line of t.split('\\n')){" +
-  "   if(!line.trim())continue;" +
-  "   try{const j=JSON.parse(line);" +
-  "    if(j.event!=='message')continue;" +
-  "    if(j.time<Number(after))continue;" +
-  "    const isCard=typeof j.title==='string'&&(j.title.indexOf('\\u{1F510}')===0||j.title.indexOf('\\u274C')===0||j.title.indexOf('\\u25B6\\uFE0F')===0);" +
-  "    const m=String(j.message||'').trim();" +
-  "    if(!m||isCard)continue;" +
-  "    if(GO.test(m)){decision='continue';break}" +
-  "   }catch{}" +
-  "  }" +
-  " }catch(e){}" +
-  " if(!decision) await new Promise(r=>setTimeout(r,4000));" +
-  "}" +
-  "if(!decision) decision='timeout';" +
-  "console.log('DECISION '+decision);" +
-  "await new Promise(r=>setTimeout(r,800));" +
-  "process.exit(0)" +
-  "})().catch(function(){process.exit(1)})";
-
 function clip(text, max) {
   text = String(text == null ? '' : text);
   return text.length > max ? text.slice(0, max) + '...' : text;
@@ -681,8 +651,9 @@ export function apply(ctx, config) {
   // 30 秒去抖是「跨会话共享配额」：错误风暴时每 30 秒至多推一条，
   // 无论来自哪个会话——宁可少推，不轰炸。
   let lastTurnErrorPushAt = 0;
-  // 失败后装填的「继续」遥控器：{ sessionId, expireAt, steer(text) }；单槽，新失败覆盖旧失败。
+  // 失败后装填的「继续」遥控器：{ token, sessionId, expireAt, steer(text) }；单槽，新失败覆盖旧失败。
   let continueArmed = null;
+  let watchTokenSeq = 0;
   ctx.on('agent/error', async (payload) => {
     try {
       const now = Date.now();
@@ -716,7 +687,9 @@ export function apply(ctx, config) {
       if (!cardOk || !actions.length) return;
       const llm = await loadLlm();
       if (!llm || typeof llm.createUserMessage !== 'function' || typeof agent.steer !== 'function') return;
+      const token = ++watchTokenSeq;
       continueArmed = {
+        token,
         sessionId,
         expireAt: Date.now() + waitSec * 1000,
         steer(text) {
@@ -726,37 +699,52 @@ export function apply(ctx, config) {
           }));
         },
       };
-      // 轮询手机上的「继续」指令（按钮发布 'c'；手打 继续/continue 同样有效）
-      const subprocess = ctx.get('subprocess');
-      if (subprocess === undefined || typeof subprocess.spawn !== 'function') return;
-      const nodePath = await subprocess.resolveExecutable('node');
+      // 轮询手机上的「继续」指令（按钮发布 'c'；手打 继续/continue 同样有效）。
+      // 进程内 setInterval 实现：agent/error 常伴随会话收尾，子进程轮询器会被
+      // 生命周期管理收割（v1.2.10 前 FAILED 的根因）；原生 fetch 完全免疫。
       const pollUrl = base + '/' + encodeURIComponent(topic) + '/json';
       const after = Math.floor(Date.now() / 1000) - 5; // 回拨 5s 抵消时钟偏差
-      const waitMs = waitSec * 1000;
-      try {
-        const handle = subprocess.spawn({
-          argv: [nodePath, '-e', CONTINUE_POLL_SCRIPT, pollUrl, String(after), String(waitMs)],
-          stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 2048 } },
-          graceMs: waitMs + 45000, // 必须盖过整个等待窗口
-        });
-        const outcome = await waitDone(ctx, handle, waitMs + 15000, 'continue poll timed out');
-        const done = outcome.value || {};
-        const code = done.exitCode !== undefined ? done.exitCode : (done.code !== undefined ? done.code : -1);
-        const answer = collectedText(handle).best;
-        console.log('[phone-push] continue poll:', code === 0 ? answer : 'FAILED ' + clip(answer, 120));
-        const armed = continueArmed;
-        continueArmed = null;
-        if (code === 0 && armed && armed.sessionId === sessionId && Date.now() < armed.expireAt && /continue/.test(answer)) {
+      const deadline = Date.now() + waitSec * 1000;
+      let settled = false;
+      const stopWatch = ctx.effect(() => {
+        const timer = setInterval(async () => {
+          if (settled) return;
           try {
-            armed.steer('上一轮在 turn ' + turn + ' / step ' + step + ' 失败（' + clip(err, 120) + '）。请从失败处继续完成任务，先简述恢复思路再动手。');
-            console.log('[phone-push] continue steered into session ' + sessionId);
-          } catch (e2) {
-            console.error('[phone-push] steer failed:', msgOf(e2));
-          }
-        }
-      } catch (error) {
-        console.error('[phone-push] continue poll error:', msgOf(error));
-      }
+            const r = await fetch(pollUrl + '?poll=1&since=' + after, { signal: AbortSignal.timeout(8000) });
+            const text = await r.text();
+            let decision = '';
+            for (const line of text.split('\n')) {
+              if (!line.trim()) continue;
+              try {
+                const j = JSON.parse(line);
+                if (j.event !== 'message' || j.time < after) continue;
+                const title = typeof j.title === 'string' ? j.title : '';
+                if (title.startsWith('🔐') || title.startsWith('❌') || title.startsWith('▶️')) continue;
+                const m = String(j.message || '').trim();
+                if (!m) continue;
+                if (/^(c|continue|继续)/i.test(m)) { decision = 'continue'; break; }
+              } catch {}
+            }
+            const armed = continueArmed;
+            if (decision && armed && armed.token === token && armed.sessionId === sessionId && Date.now() < armed.expireAt) {
+              settled = true; clearInterval(timer); continueArmed = null;
+              try {
+                armed.steer('上一轮在 turn ' + turn + ' / step ' + step + ' 失败（' + clip(err, 120) + '）。请从失败处继续完成任务，先简述恢复思路再动手。');
+                console.log('[phone-push] continue steered into session ' + sessionId);
+              } catch (e2) {
+                console.error('[phone-push] steer failed:', msgOf(e2));
+              }
+              return;
+            }
+            if (decision || Date.now() > deadline) {
+              settled = true; clearInterval(timer); continueArmed = null;
+              console.log('[phone-push] continue poll:', decision ? 'ignored (' + decision + ', no armed target)' : 'timeout');
+            }
+          } catch {}
+        }, 4000);
+        return () => clearInterval(timer);
+      });
+      if (typeof stopWatch === 'function') { /* 归入当前 Fiber；插件停用即自动清理 */ }
     } catch (error) {
       console.error('[phone-push] agent-error handler error:', msgOf(error));
     }
