@@ -77,11 +77,11 @@ ntfy 官方客户端（免费、无需注册）四大渠道任选，永远最新
 dsh plugin --profile web add phone-push
 
 # 方式二：GitHub clone
-git clone https://github.com/<you>/phone-push.git
-dsh plugin --profile web add <path-to>/phone-push
+git clone https://github.com/minin159/dsh-phone-push.git
+dsh plugin --profile web add <path-to>/minin159/dsh-phone-push
 
 # 方式三：GitHub 直装（免 clone）
-dsh plugin --profile web add github:<you>/phone-push
+dsh plugin --profile web add github:minin159/dsh-phone-push
 ```
 
 > npm 渠道随版本发布同步；GitHub 渠道始终对齐仓库最新提交。

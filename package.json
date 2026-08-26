@@ -13,7 +13,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/<you>/phone-push.git"
+    "url": "git+https://github.com/minin159/dsh-phone-push.git"
   },
   "keywords": [
     "deepseek-harness",
