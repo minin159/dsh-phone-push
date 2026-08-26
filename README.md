@@ -106,6 +106,35 @@ dsh plugin --profile web add github:<you>/phone-push
 
 </details>
 
+## 💻 电脑端订阅（可选）
+
+手机能收，电脑当然也能——同一个频道四种姿势：
+
+**① Web 界面**：浏览器打开 `https://ntfy.sh/app`（自建用户开 `http://127.0.0.1:2580/app`），订阅同款频道即可实时收发，像手机 App 一样。
+
+**② 命令行流模式**：终端实时滚动打印所有消息：
+
+```powershell
+ntfy subscribe my-task-7x2kq
+```
+
+**③ 消息触发动作** ⚡：每条消息执行一段命令，内容经 `NTFY_TITLE` / `NTFY_MESSAGE` 环境变量传入。例如收到推送弹 Windows 原生窗口：
+
+```powershell
+ntfy subscribe my-task-7x2kq --command 'powershell -Command "& {Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($env:NTFY_MESSAGE, $env:NTFY_TITLE)}"'
+```
+
+由此可搭出「反向遥控」：电脑订阅一个指令频道，收到 `lock` / `sleep` / `shot` 就执行对应动作——手机变遥控器。
+
+**④ 裸 HTTP 流**（万物皆可接）：
+
+```bash
+curl -N https://ntfy.sh/my-task-7x2kq/sse    # SSE 流
+curl http://127.0.0.1:2580/my-task-7x2kq/json  # JSON 流
+```
+
+> 💡 本插件的审批轮询器本质上也是一种订阅——定时翻频道的 JSON 归档找 y/n 回复。
+
 ## 🖥 自建服务器（可选，推荐）
 
 官方 [ntfy.sh](https://ntfy.sh) 免费档有每日配额；自建后无配额、全隐私：
