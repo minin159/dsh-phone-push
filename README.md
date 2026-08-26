@@ -59,6 +59,17 @@ agent/error 触发 → 失败卡片（含 [▶️ 继续任务]，默认 10 分�
 2. App 内订阅一个随机名频道，如 `my-task-7x2kq`
 3. 电脑能上网即可——与手机**不需要同一网络**（经 ntfy 服务器中转）
 
+## 📱 手机 App 安装
+
+ntfy 官方客户端（免费、无需注册）四大渠道任选，永远最新版：
+
+| 渠道 | 链接 | 特点 |
+|---|---|---|
+| Google Play | [play.google.com … io.heckel.ntfy](https://play.google.com/store/apps/details?id=io.heckel.ntfy) | 最省心，自动更新 |
+| F-Droid | [f-droid.org … io.heckel.ntfy](https://f-droid.org/en/packages/io.heckel.ntfy/) | 无谷歌服务设备首选 |
+| GitHub 直下 APK | [binwiederhier/ntfy/releases](https://github.com/binwiederhier/ntfy/releases/latest) | 免商店直装 |
+| 网页版 | [ntfy.sh/app](https://ntfy.sh/app)（自建开 `/app`）| 零安装 |
+
 ## 🚀 安装
 
 ```bash
