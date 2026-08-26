@@ -175,12 +175,12 @@ publicBase: http://100.80.x.x:2580  # 按钮地址走隧道，手机可达
 `listen-http: ":2580"` 绑定的是所有网卡——所以手机与电脑在**同一个 WiFi** 时，直接用电脑的局域网 IP 就能连通：
 
 ```powershell
-ipconfig | findstr IPv4        # 查电脑局域网 IP，例如 192.168.10.23
+ipconfig | findstr IPv4        # 查电脑局域网 IP，例如 192.168.x.x
 ```
 
 ```yaml
 # 用户层配置改为局域网地址（在家场景）
-publicBase: http://192.168.10.23:2580
+publicBase: http://192.168.x.x:2580
 ```
 
 ⚠️ **首次必须放行 Windows 防火墙**（管理员 PowerShell 执行一次即可）：
