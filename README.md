@@ -170,6 +170,35 @@ server: http://127.0.0.1:2580       # 插件发布/轮询走本机，电脑不�
 publicBase: http://100.80.x.x:2580  # 按钮地址走隧道，手机可达
 ```
 
+### 🏠 局域网直连（同一 WiFi 下免 Tailscale）
+
+`listen-http: ":2580"` 绑定的是所有网卡——所以手机与电脑在**同一个 WiFi** 时，直接用电脑的局域网 IP 就能连通：
+
+```powershell
+ipconfig | findstr IPv4        # 查电脑局域网 IP，例如 192.168.10.23
+```
+
+```yaml
+# 用户层配置改为局域网地址（在家场景）
+publicBase: http://192.168.10.23:2580
+```
+
+⚠️ **首次必须放行 Windows 防火墙**（管理员 PowerShell 执行一次即可）：
+
+```powershell
+New-NetFirewallRule -DisplayName "ntfy 2580" -Direction Inbound -Protocol TCP -LocalPort 2580 -Action Allow
+```
+
+三种连接方式怎么选：
+
+| 方式 | 在家 | 出门 | 说明 |
+|---|---|---|---|
+| `127.0.0.1` 发布 + **局域网**按钮 | ✅ 极低延迟 | ❌ 失效 | 最轻量，不出门的桌面机首选 |
+| `127.0.0.1` 发布 + **Tailscale** 按钮 | ✅ | ✅ | 全场景通用（本文主推）|
+| 局域网 + Tailscale 双配置并存 | — | — | 插件不自动切换，出门需手动改 publicBase |
+
+> 💡 手机端 ntfy App 可以同时订阅多个服务器地址的同名频道吗？不行——一个订阅绑定一个地址。想要在家/出门无缝切换，保持 Tailscale 常开是最省心解。
+
 > 💡 **踩坑三条**（血泪换来的）：
 > ① 根路径 JSON API 的 `priority` 只认数字（4=high），字符串会报误导性的 40024；
 > ② 卡片 action 按钮 URL 必须是**手机可达**地址——这就是 publicBase 存在的意义；
