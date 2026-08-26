@@ -1,83 +1,147 @@
-# phone-push
+# 📲 phone-push
 
-DeepSeek Harness (DSH) 插件 —— 把电脑上的 AI 工作进度推到手机，并用**通知栏回复 y/n 直接遥控审批**。
+[![version](https://img.shields.io/badge/version-1.2.9-3478f6)](CHANGELOG.md)
+[![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![platform](https://img.shields.io/badge/platform-DeepSeek%20Harness%20Web-black)](https://github.com/anthropics/claude-code)
+[![channel](https://img.shields.io/badge/push-ntfy-c3195d)](https://ntfy.sh)
 
-A DeepSeek Harness plugin that pushes agent activity to your phone via [ntfy](https://ntfy.sh), and lets you **approve or reject permission requests by replying y/n right from the notification bar**.
+> DeepSeek Harness (DSH) 插件 —— 把电脑上 AI 的工作进度推到手机，在**通知栏点按钮遥控审批**，失败了还能**一键续命**。
+>
+> A DSH plugin that pushes agent activity to your phone via [ntfy](https://ntfy.sh), lets you **approve permission requests from the notification shade**, and **resume failed turns with one tap**.
 
 ---
 
-## ✨ 功能特性 / Features
+## 🖼 一图流预览
+
+| 设置面板（DSH 侧栏内） | 手机收到的通知卡片 |
+| :---: | :---: |
+| ![设置面板](docs/img/settings-panel.png) | ![通知卡片](docs/img/notifications.png) |
+
+## ✨ 功能特性
 
 | 功能 | 说明 |
 |---|---|
 | 🔔 自动推送 | 后台任务结束、子代理生命周期、本轮运行失败时推送到手机 |
-| 💬 长对话完成 | 整轮超过 3 分钟才提醒，并附上**回答的主要结论句** |
-| ⚖️ **手机审批** | 权限请求（写文件/执行命令等）推卡片到手机，通知栏回复 `y` 放行、`n` 拒绝；90 秒无回应自动回落电脑端弹窗 |
-| 🎛️ 设置页面板 | DSH 设置侧栏独立「手机推送」页：总开关 + 五通道细分开关 + 在场时间窗 |
-| 💬 聊天控制 | 对模型说「关掉手机推送」即可触发 `phone_push_toggle` 工具 |
-| 🔥 热生效 | 所有开关即时生效，状态持久化，无需重启 |
+| 💬 长对话完成 | 整轮超过 3 分钟才提醒，附**主要结论句**（可关）|
+| ⚖️ **手机审批** | 权限请求推成带按钮的卡片：**点 [✅允许]/[❌拒绝]** 或回复 `y`/`n`；超时自动回落电脑端弹窗 |
+| ▶️ **失败续命** | 失败推送自带 [▶️ 继续任务] 按钮——点了插件通过 `agent.steer()` 让 Agent 从断点原地继续 |
+| 🎛️ 设置页面板 | 独立设置页：总开关 + 五通道细分 + 审批等待窗 + 继续等待窗 + 空闲静音 |
+| 💬 聊天控制 | 对模型说「关掉手机推送」即可触发工具切换 |
+| 🔥 热生效 | 所有开关即时生效、状态持久化，无需重启 |
+| 🧭 双地址架构 | 发布走本机 `127.0.0.1`（零 VPN 依赖），按钮指向 `publicBase`（手机可达）|
 
-## 📱 使用前提 / Prerequisites
+## 🗺 工作原理
 
-1. 手机安装 [ntfy App](https://ntfy.sh/)（Android / iOS，免费无需注册）
-2. App 内订阅一个你自己的频道（topic），名字请用随机字符串，例如 `my-task-7x2kq`
-3. 电脑能访问互联网（与手机**不需要**同一网络——全程经 ntfy 服务器中转）
+![架构图](docs/img/architecture.svg)
 
-## 🚀 安装 / Install
+### 审批链路
 
-### 方式一：从本地目录安装
-```bash
-git clone https://github.com/<you>/phone-push.git
-dsh plugin --profile web add <path-to>/phone-push
+```
+DSH 权限请求 → 插件拦截 → ntfy 卡片推到手机
+    ← 你点 [✅允许] / 回复 y        ← 你点 [❌拒绝] / 回复 n
+插件轮询 ntfy 归档取回决定：
+    y → allowed-once   n → rejected   超时 → 回落电脑端 GUI 弹窗
 ```
 
-### 方式二：GitHub 直装
+设计要点：只认比卡片新的消息（`since=` + 时间戳双保险）；同一时刻只处理一个手机审批；关闭通道后一切照旧走电脑弹窗。
+
+### 续命链路
+
+```
+agent/error 触发 → 失败卡片（含 [▶️ 继续任务]，默认 10 分钟有效）
+    ← 你点按钮 → 频道出现 "c" → 轮询器捕获
+→ agent.steer("从失败处继续…") → Agent 原地复活开新轮次
+```
+
+## 📱 使用前提
+
+1. 手机安装 [ntfy App](https://ntfy.sh/)（Android / iOS，免费无需注册）
+2. App 内订阅一个随机名频道，如 `my-task-7x2kq`
+3. 电脑能上网即可——与手机**不需要同一网络**（经 ntfy 服务器中转）
+
+## 🚀 安装
+
 ```bash
+# 方式一：本地目录
+git clone https://github.com/<you>/phone-push.git
+dsh plugin --profile web add <path-to>/phone-push
+
+# 方式二：GitHub 直装
 dsh plugin --profile web add github:<you>/phone-push
 ```
 
-## ⚙️ 配置 / Configure
+## ⚙️ 配置
 
-个人频道名（topic）**不要写进插件仓库文件**（它会随仓库公开）。推荐写到用户层覆盖：
+> 🔐 topic 即密码：频道名写在用户层覆盖里，**不要提交进仓库**。
 
 `$DSH_HOME/profiles/web/cordis.patch.yml`：
 
 ```yaml
 - id: phone-push
   config:
-    topic: my-task-7x2kq      # 与你手机订阅的频道一致
-    # server: https://ntfy.sh # 可选：自建 ntfy 时替换
+    topic: my-task-7x2kq          # 必填；与手机订阅一致。缺省=整体停用并打印指引
+    # server: https://ntfy.sh     # 可选：自建时替换
+    # publicBase: http://100.x.x.x:2580  # 可选：卡片按钮的对外地址（双地址架构）
 ```
 
-> 用户层条目按 id 覆盖 bundle 层的整份 config。
-> 不配置 topic 则推送整体停用并打印指引——避免把陌生安装的通知发进别人的频道。
+<details>
+<summary><b>全部配置项参考</b></summary>
 
-## ⚖️ 手机审批工作原理
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 总开关 |
+| `channels.job` / `.subagent` / `.turnError` | `true` | 三类事件推送 |
+| `channels.turnDone` | `false` | 长对话完成推送（防打扰，出厂关）|
+| `channels.approval` | `true` | 手机审批通道 |
+| `approvalWaitSec` | `90` (15–600) | 审批等待窗，超时回落电脑端 |
+| `continueWaitSec` | `600` (60–3600) | 失败「继续」按钮有效期 |
+| `idle.enabled` / `.seconds` | `true` / `120` | 刚交互过就静音环境类推送 |
+| `server` | `https://ntfy.sh` | ntfy 服务地址（发布+轮询）|
+| `publicBase` | 空 | 卡片按钮对外地址；空=沿用 server |
 
+</details>
+
+## 🖥 自建服务器（可选，推荐）
+
+官方 [ntfy.sh](https://ntfy.sh) 免费档有每日配额；自建后无配额、全隐私：
+
+```yaml
+# D:\ntfy\server.yml
+listen-http: ":2580"
+cache-duration: "12h"
+attachment-cache-dir: "D:\\ntfy\\attachments"
+base-url: "http://100.80.x.x:2580"
 ```
-DSH 权限请求 → 插件拦截 → ntfy 卡片推送到手机
-    ← 你在通知栏回复 y / n（90 秒内）
-插件轮询 ntfy 归档拿回决定：
-    y → allowed-once   n → rejected   超时 → 回落电脑端 GUI 弹窗
+
+```powershell
+D:\ntfy\ntfy.exe serve -c D:\ntfy\server.yml   # 单文件即起
+tailscale up                                    # 建议配 Tailscale 固定 IP
 ```
 
-设计要点：
+然后用户层配置改成双地址：
 
-- 只认比卡片更新的消息（`since=` + 时间戳双保险），旧消息不会误触发
-- 同一时刻只处理一个手机审批，并发请求直接走电脑端
-- 关闭「手机审批」通道后，一切照旧走电脑弹窗，其他推送不受影响
+```yaml
+server: http://127.0.0.1:2580       # 插件发布/轮询走本机，电脑不依赖 VPN
+publicBase: http://100.80.x.x:2580  # 按钮地址走隧道，手机可达
+```
+
+> 💡 **踩坑三条**（血泪换来的）：
+> ① 根路径 JSON API 的 `priority` 只认数字（4=high），字符串会报误导性的 40024；
+> ② 卡片 action 按钮 URL 必须是**手机可达**地址——这就是 publicBase 存在的意义；
+> ③ topic 就是密码，随机串别外传。
 
 ## 🧩 与同类项目的差异
 
-Claude Code 生态有 [claude-push](https://github.com/coa00/claude-push)、[claude-ntfy-hook](https://github.com/nickknissen/claude-ntfy-hook) 等优秀外挂方案。本项目差异：
+Claude Code 生态有 [claude-push](https://github.com/coa00/claude-push)、[claude-ntfy-hook](https://github.com/nickknissen/claude-ntfy-hook) 等外挂方案。本项目差异：
 
 | | phone-push (DSH) | 外部 hook 脚本 |
 |---|---|---|
 | 集成深度 | 原生 Cordis 插件：设置页 UI + 聊天开关 + 市场总闸 | 进程外脚本 |
 | 可监听事件 | 子代理生命周期、turn 错误等 DSH 内部事件 | 仅工具钩子 |
 | 审批通道 | 回复匹配制——断网重连后仍能补判 | 多依赖 SSE 长连接 |
+| 失败恢复 | 通知栏一键 steer 续跑 | 无 |
 
-## 🛠️ 开发
+## 🛠 开发
 
 ```bash
 node --check index.js     # 语法检查
@@ -87,11 +151,13 @@ node --check client.js
 结构：
 
 ```
-index.js         宿主端：推送/审批/工具/HTTP 接口/事件监听
-client.js        浏览器端：settings.section 设置页卡片
-cordis.patch.yml 组合补丁示例
+index.js            宿主端：五通道推送/审批拦截/继续轮询/HTTP 接口/事件监听
+client.js           浏览器端：settings.section 设置页卡片
+cordis.patch.yml    组合挂载示例
+docs/img/           文档图片素材
+CHANGELOG.md        版本历史
 ```
 
 ## 📄 License
 
-MIT
+[MIT](LICENSE)

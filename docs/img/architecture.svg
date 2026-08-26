@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 430" font-family="'Microsoft YaHei','PingFang SC',sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#5a6572"/>
+    </marker>
+    <marker id="arrB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3478f6"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2b9e63"/>
+    </marker>
+  </defs>
+
+  <!-- ══ 电脑区 ══ -->
+  <rect x="24" y="52" width="310" height="330" rx="16" fill="#f6f8fa" stroke="#dfe3e8"/>
+  <text x="179" y="86" text-anchor="middle" font-size="17" font-weight="700" fill="#2c3e50">💻 Windows 电脑</text>
+
+  <rect x="54" y="112" width="250" height="74" rx="10" fill="#eaf2ff" stroke="#bcd2fb"/>
+  <text x="179" y="142" text-anchor="middle" font-size="14" font-weight="700" fill="#2b62c9">phone-push 插件</text>
+  <text x="179" y="164" text-anchor="middle" font-size="11.5" fill="#6b7686">拦截事件 · 管理设置 · 收发推送</text>
+
+  <rect x="54" y="252" width="250" height="74" rx="10" fill="#fff8e8" stroke="#f0d9a0"/>
+  <text x="179" y="282" text-anchor="middle" font-size="14" font-weight="700" fill="#a4762a">ntfy 服务端 ：2580</text>
+  <text x="179" y="304" text-anchor="middle" font-size="11.5" fill="#96917f">D:\ntfy\ntfy.exe · 12h 缓存</text>
+
+  <line x1="179" y1="186" x2="179" y2="248" stroke="#5a6572" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
+  <rect x="192" y="200" width="150" height="38" rx="8" fill="#ffffff" stroke="#e3e7ec"/>
+  <text x="267" y="215" text-anchor="middle" font-size="11" fill="#444">发布 POST</text>
+  <text x="267" y="231" text-anchor="middle" font-size="11" fill="#444">轮询 JSON 归档</text>
+  <text x="66" y="224" font-size="11" fill="#2b9e63" font-weight="600">127.0.0.1</text>
+  <text x="66" y="240" font-size="10.5" fill="#8a94a0">本机直连</text>
+
+  <!-- ══ 隧道区 ══ -->
+  <ellipse cx="452" cy="216" rx="92" ry="46" fill="#e8f7ee" stroke="#9fd8b8"/>
+  <text x="452" y="210" text-anchor="middle" font-size="13.5" font-weight="700" fill="#22874f">🔐 Tailscale</text>
+  <text x="452" y="230" text-anchor="middle" font-size="11.5" fill="#4a9a6d">WireGuard 加密隧道</text>
+  <text x="452" y="292" text-anchor="middle" font-size="11" fill="#7c8894">100.80.x.x 固定 IP</text>
+  <text x="452" y="310" text-anchor="middle" font-size="11" fill="#7c8894">= publicBase 按钮地址</text>
+
+  <!-- ══ 手机区 ══ -->
+  <rect x="556" y="52" width="300" height="330" rx="16" fill="#171a1f" stroke="#2c333d"/>
+  <text x="706" y="86" text-anchor="middle" font-size="17" font-weight="700" fill="#eef1f5">📱 安卓手机</text>
+
+  <rect x="586" y="118" width="240" height="120" rx="14" fill="#23272e" stroke="#3a424d"/>
+  <circle cx="612" cy="144" r="10" fill="#317fdd"/>
+  <text x="612" y="148.5" text-anchor="middle" font-size="11" font-weight="800" fill="#fff">n</text>
+  <text x="630" y="149" font-size="12" fill="#aab1ba">ntfy · 现在</text>
+  <text x="600" y="180" font-size="13.5" font-weight="700" fill="#f2f4f7">🔐 手机审批：write</text>
+  <text x="600" y="202" font-size="11.5" fill="#aab1ba">回复 y / n 或直接点按钮</text>
+  <rect x="600" y="214" width="70" height="15" rx="8" fill="#2b3038"/><text x="635" y="225" text-anchor="middle" font-size="9.5" fill="#cfd4da">✅ 允许</text>
+  <rect x="678" y="214" width="70" height="15" rx="8" fill="#2b3038"/><text x="713" y="225" text-anchor="middle" font-size="9.5" fill="#cfd4da">❌ 拒绝</text>
+
+  <rect x="586" y="256" width="240" height="64" rx="14" fill="#23272e" stroke="#3a424d"/>
+  <text x="600" y="282" font-size="13.5" font-weight="700" fill="#f2f4f7">❌ 本轮运行失败</text>
+  <rect x="600" y="294" width="104" height="16" rx="8" fill="#1d2b23"/><text x="652" y="305.5" text-anchor="middle" font-size="9.5" fill="#7ee2a0">▶️ 继续任务</text>
+
+  <!-- ══ 跨网箭头 ══ -->
+  <path d="M308,270 C360,270 366,196 396,190" fill="none" stroke="#2b9e63" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrG)"/>
+  <path d="M508,196 C540,200 548,160 582,158" fill="none" stroke="#3478f6" stroke-width="2.2" marker-end="url(#arrB)"/>
+  <text x="548" y="146" text-anchor="middle" font-size="11.5" fill="#2b62c9" font-weight="700">① 推送卡片</text>
+
+  <path d="M582,238 C520,252 512,262 470,264 M470,264 C420,266 380,276 312,286" fill="none" stroke="#e08a3c" stroke-width="2" marker-end="url(#arr)" transform="translate(0,-14)"/>
+  <text x="452" y="352" text-anchor="middle" font-size="11.5" fill="#c77b2e" font-weight="700">② 点按钮 / 回复 y·n·c → 发布回频道 → 插件轮询取回决定</text>
+
+  <text x="440" y="416" text-anchor="middle" font-size="11" fill="#98a1ab">电脑发布走 127.0.0.1（不依赖 VPN）；卡片按钮走 publicBase（手机需在线）—— 双地址架构</text>
+</svg>
