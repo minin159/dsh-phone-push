@@ -62,13 +62,18 @@ agent/error 触发 → 失败卡片（含 [▶️ 继续任务]，默认 10 分�
 ## 🚀 安装
 
 ```bash
-# 方式一：本地目录
+# 方式一：npm（推荐，DSH 市场原生支持 npm 源）
+dsh plugin --profile web add phone-push
+
+# 方式二：GitHub clone
 git clone https://github.com/<you>/phone-push.git
 dsh plugin --profile web add <path-to>/phone-push
 
-# 方式二：GitHub 直装
+# 方式三：GitHub 直装（免 clone）
 dsh plugin --profile web add github:<you>/phone-push
 ```
+
+> npm 渠道随版本发布同步；GitHub 渠道始终对齐仓库最新提交。
 
 ## ⚙️ 配置
 

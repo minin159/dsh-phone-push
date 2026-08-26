@@ -1,8 +1,20 @@
 {
   "name": "phone-push",
   "version": "1.2.9",
-  "private": true,
   "license": "MIT",
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "docs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/<you>/phone-push.git"
+  },
   "keywords": [
     "deepseek-harness",
     "dsh-plugin",
